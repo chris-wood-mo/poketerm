@@ -23,6 +23,7 @@ plain framed page, so poketerm works in any terminal size.
 Colours use the 256-colour palette, which every terminal supports (including
 macOS Terminal, which can't show 24-bit colour chrome reliably).
 """
+import contextlib
 import re
 import shutil
 import sys
@@ -224,6 +225,52 @@ def fit_rows(content_width, info=(), keys=()):
     return max(best, plain, 3)
 
 
+# -- the terminal ---------------------------------------------------------------
+# The Pokedex is drawn on the terminal's alternate screen, like vim or less:
+# nothing it shows goes into your scroll history, and quitting puts your
+# terminal back exactly as it was. Screens are redrawn in place, never with
+# "clear screen" (ESC[2J): some terminals copy a cleared screen into the
+# scroll history, a few even on the alternate screen. (Nothing scrolls off
+# the top either: the layouts below always fit a page to the window.)
+SCROLL_KEYS = ("\x1b[A", "\x1b[B")      # ↑ ↓ - what the mouse wheel sends on the alternate screen
+
+
+@contextlib.contextmanager
+def fullscreen():
+    """Run the Pokedex on the alternate screen (see above)."""
+    if not sys.stdout.isatty():
+        yield
+        return
+    sys.stdout.write("\x1b[?1049h\x1b[H")
+    sys.stdout.flush()
+    try:
+        yield
+    finally:
+        sys.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l")     # colours off, cursor on, your terminal back
+        sys.stdout.flush()
+
+
+def blank():
+    """What blanks the screen in place, row by row (not ESC[2J: see above)."""
+    _, rows = terminal_size()
+    return "".join(f"\x1b[{r}H\x1b[2K" for r in range(1, rows + 1)) + "\x1b[H"
+
+
+def clear():
+    sys.stdout.write(blank())
+    sys.stdout.flush()
+
+
+def wait_for_key():
+    """For "press any key" screens: the next key that isn't ↑ or ↓, so scrolling
+    the mouse wheel doesn't close the page. None if the window is resized
+    first, so the page can redraw itself."""
+    while True:
+        key = readkey()
+        if key not in SCROLL_KEYS:
+            return key
+
+
 # -- drawing ------------------------------------------------------------------
 _last_size = None
 
@@ -332,7 +379,7 @@ def show(lines, width=None, info=None, keys=(), slots=("", ""), lights=(True, Fa
     size = terminal_size()
     out = []
     if size != _last_size:
-        out.append("\x1b[2J")            # window changed: clear what was there
+        out.append(blank())              # window changed: clear what was there
         _last_size = size
     small_info = info if info_on_screen else []
     if mode == "plain":

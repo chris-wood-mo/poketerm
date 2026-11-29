@@ -268,8 +268,8 @@ def _completed_trades():
 
 
 def clear():
-    sys.stdout.write("\033[2J\033[H\033[3J")
-    sys.stdout.flush()
+    import device
+    device.clear()          # in place, not ESC[2J / ESC[3J (see device.fullscreen())
 
 # -----------------------------
 # Utility

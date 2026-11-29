@@ -134,7 +134,7 @@ Swap Pokémon with a friend on the same network.
 Good to know:
 
 - **Limit:** you can make **5 trades a day**.
-- **Shinies and favourites:** shiny Pokémon stay shiny, and ♥ favourites can't be traded.
+- **What you can trade:** Pokémon you caught yourself. ♥ Favourites, and Pokémon you got in a trade, stay with you, so they aren't listed. Shiny Pokémon stay shiny.
 - **Visibility:** only trainers with their trade page open can be seen. Close it and you're invisible.
 - **Friend not listed:** press `c` and type the address shown on their trade page.
 - **On macOS:** allow your terminal app under **System Settings → Privacy & Security → Local Network**. If asked, let Python accept incoming connections.

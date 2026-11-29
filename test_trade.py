@@ -293,17 +293,21 @@ class Runner:
         got = self.achievements("ash")
         self.check("after a first real trade: 'Nice doing business with you' unlocked",
                    "Nice doing business with you" in got, got)
-        # The Staryu Ash just received (his only one) can be traded on straight away.
-        before_catch = [l for l in self.pokedex("ash") if not l.startswith("staryu ")]
+        # The Staryu Ash just received (his only one) stays with him: it can't be traded on.
         self.set_pokedex("ash", ["bulbasaur 1", "pikachu 1", "staryu 1"], keep_history=True)
         self.set_pokedex("misty", ["squirtle 1", "pikachu 1", "staryu 2"], keep_history=True)
         r = self.trade("staryu", "squirtle")
+        self.check("a Pokemon received in a trade can't be traded on: refused, nothing changes on either side",
+                   r["ash"].get("outcome") == "failed" and "stay with you" in str(r["ash"].get("detail"))
+                   and self.pokedex("ash") == ["bulbasaur 1", "pikachu 1", "staryu 1"]
+                   and self.pokedex("misty") == ["squirtle 1", "pikachu 1", "staryu 2"] and not self.pending("misty"),
+                   (r["ash"].get("outcome"), r["ash"].get("detail"), self.pokedex("ash"), self.pokedex("misty")))
+        # A Staryu he caught himself can go, and Misty getting a Staryu back earns 'Boomerang'.
+        self.set_pokedex("ash", ["bulbasaur 1", "pikachu 1", "staryu 2"], keep_history=True)
+        r = self.trade("staryu", "squirtle")
         got = self.achievements("misty")
-        self.check("Misty got her traded-away Staryu back: 'Boomerang' unlocked", "Boomerang" in got, got)
-        self.check("a Pokemon received in a trade can be traded on",
-                   r["ash"].get("outcome") == "done" and "staryu 1" not in self.pokedex("ash")
-                   and "squirtle 1" in self.pokedex("ash") and "staryu 3" in self.pokedex("misty"),
-                   (r["ash"].get("outcome"), self.pokedex("ash"), self.pokedex("misty")))
+        self.check("Misty gets a Staryu back after trading one away: 'Boomerang' unlocked",
+                   r["ash"].get("outcome") == "done" and "Boomerang" in got, (r["ash"].get("outcome"), got))
 
         # 2. Trading away the last one removes it; shiny stays shiny
         self.set_pokedex("ash", ash0); self.set_pokedex("misty", misty0)
@@ -510,8 +514,11 @@ print("{}")""")
         with open(os.path.join(trade_dir, "inflight.json"), "w") as f:
             json.dump({"trade_id": "f" * 64, "event": "committed", "new_hash": hashlib.sha256(b"mew 1\n").hexdigest()}, f)
         rc, out = self.catch("ash")
+        # Applied, the staged Pokedex (just a Mew) would replace all of Ash's Pokemon. (Not
+        # "no Mew": the catch itself is random, and can be a Mew.)
+        kinds = lambda dex: {line.rsplit(" ", 1)[0] for line in dex}
         self.check("a half-finished write with no journal entry is discarded, not applied",
-                   rc == 0 and "mew 1" not in self.pokedex("ash") and self.hash_ok("ash")
+                   rc == 0 and kinds(ash0) <= kinds(self.pokedex("ash")) and self.hash_ok("ash")
                    and not os.path.exists(staged), (rc, out[-200:], self.pokedex("ash")))
         # 12. Updating poketerm keeps the trading identity and history
         self.set_pokedex("ash", ash0); self.set_pokedex("misty", misty0)
@@ -547,6 +554,12 @@ print("{}")""")
         f = history_actions(self)
         self.check("catch history page: h opens it from the Pokedex, b comes back", f.get("ok"), f)
 
+        # 10b4. Full screen: nothing in the scroll history, the mouse wheel closes nothing
+        self.set_pokedex("ash", ["bulbasaur 1"])
+        f = scroll_actions(self)
+        self.check("full screen: every page (and the trade page) leaves nothing in the scroll history, quitting "
+                   "gives the terminal back, and the mouse wheel doesn't close pages", f.get("ok"), f)
+
         # 10c. Search in the real Pokedex
         self.set_pokedex("ash", ash0)
         f = search_actions(self)
@@ -564,9 +577,11 @@ print("{}")""")
             ok = (f.get("complete") and f.get("code_a") == f.get("code_b") and f.get("animations")
                   and f.get("traded_label") and f.get("picker") and f.get("trade_search")
                   and f.get("exit_Ash") == 0 and f.get("exit_Misty") == 0
+                  and f.get("history") == {"Ash": [], "Misty": []}
                   and self.pokedex("ash") == ["bulbasaur 1", "pikachu 1", "staryu 1", "eevee (shiny) 1"]
                   and self.pokedex("misty") == ["squirtle 1", "pikachu 1", "staryu 2"])
-            self.check(f"trade screens ({how}): search, pick which one, codes match, animations, Pokedexes, 'Traded'", ok,
+            self.check(f"trade screens ({how}): search, pick which one, codes match, animations, Pokedexes, 'Traded', "
+                       f"nothing in the scroll history", ok,
                        {k: v for k, v in f.items() if k != "screen"} if ok else f)
         return self.failures
 
@@ -612,6 +627,7 @@ class Term:
         import pty, fcntl, termios, struct, re
         Term.ANSI = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]")
         self.name, self.buf = name, b""
+        self.log = b""                  # what was drawn before the last mark()
         pid, fd = pty.fork()
         if pid == 0:
             os.environ.update(HOME=home, TERM="xterm-256color", LANG=os.environ.get("LANG", "C.UTF-8"),
@@ -639,7 +655,12 @@ class Term:
         return Term.ANSI.sub(b"", self.buf).decode("utf-8", "replace")
 
     def mark(self):
+        self.log += self.buf
         self.buf = b""
+
+    def everything(self):
+        """Every byte the window has drawn since it opened."""
+        return self.log + self.buf
 
     def wait(self, pattern, timeout=25):
         import re
@@ -769,7 +790,7 @@ def search_actions(runner):
         for ch in "mewtwo":
             A.send(ch)
         A.pump(0.4); A.mark(); A.send("\r")
-        A.wait(r"> ?150\s+Mewtwo|150\s+Mewtwo"); A.wait(r"Page 10/")
+        A.wait(r"> ?150\s+Mewtwo|150\s+Mewtwo"); A.wait(r"Page \d+/")       # pages vary with window size
         found["mewtwo"] = True
         A.mark(); A.send("/"); A.wait(r"Search:")
         for ch in "pichu":
@@ -788,6 +809,83 @@ def search_actions(runner):
         if A in Term.ALL:
             A.close()
     found["ok"] = all(found.get(k) for k in ("mewtwo", "other_generation", "no_match", "escape"))
+    return found
+
+
+def scrolled_rows(out, rows=50):
+    """How many rows `out` would push off the top of a window `rows` tall (into
+    the terminal's scroll history). Follows cursor positioning and line feeds,
+    which is all poketerm draws with."""
+    import re
+    y, scrolled = 1, 0
+    for m in re.finditer(rb"\x1b\[(\d*)(?:;\d*)?H|\n", out):
+        if m.group(0) == b"\n":
+            if y >= rows:
+                scrolled += 1
+            else:
+                y += 1
+        else:
+            y = min(max(int(m.group(1) or 1), 1), rows)
+    return scrolled
+
+
+def history_problems(out, rows=50):
+    """Anything in a window's output that would leave old screens in the
+    terminal's scroll history, or wipe it. Empty if there's nothing."""
+    problems = []
+    if not out.startswith(b"\x1b[?1049h"):
+        problems.append("not on the alternate screen from the start")
+    if not out.rstrip(b"\r\n").endswith(b"\x1b[?1049l"):
+        problems.append("terminal not given back at the end")
+    if b"\x1b[2J" in out:
+        problems.append("clear screen (ESC[2J): some terminals keep the old screen")
+    if b"\x1b[3J" in out:
+        problems.append("ESC[3J wipes your scroll history")
+    n = scrolled_rows(out, rows)
+    if n:
+        problems.append(f"{n} rows scrolled off the top of the window")
+    return problems
+
+
+def scroll_actions(runner):
+    """Every page of the real Pokedex, and the trade page: nothing left in the
+    scroll history, quitting gives the terminal back, and the mouse wheel
+    (which sends up/down on the alternate screen) doesn't close a page."""
+    found = {}
+    A = Term("Ash", runner.homes["ash"])
+    try:
+        A.wait(r"Page 1/")
+        A.mark(); A.send("\r"); A.wait(r"No\. 001  BULBASAUR")           # you have just one
+        A.mark(); A.send("\x1b[A\x1b[B\x1b[A"); A.pump(0.8)
+        found["entry_stays"] = "Page 1/" not in A.text()
+        A.mark(); A.send("b"); A.wait(r"Page 1/")
+        A.send("\x1b[B"); A.pump(0.3); A.mark(); A.send("\r"); A.wait(r"Not caught yet!")   # Ivysaur
+        A.mark(); A.send("\x1b[B\x1b[A"); A.pump(0.8)
+        found["not_caught_stays"] = "Page 1/" not in A.text()
+        A.mark(); A.send("b"); A.wait(r"Page 1/")
+        for key, title, back in (("p", r"TRAINER PROFILE", "b"), ("a", r"HALL OF FAME", "b"),
+                                 ("h", r"CATCH HISTORY", "b"), ("s", r"SETTINGS", "b"),
+                                 ("/", r"Search:", "\x1b"), ("t", r"Trainers nearby", "q")):
+            A.mark(); A.send(key); A.wait(title)
+            A.mark(); A.send(back); A.wait(r"Page \d+/")
+        found["pages"] = True
+        A.send("q")
+        end = time.time() + 10
+        while time.time() < end:
+            A.pump(0.2)
+            pid, st = os.waitpid(A.pid, os.WNOHANG)
+            if pid:
+                found["exit"] = os.WEXITSTATUS(st)
+                break
+        A.pump(0.3)
+        found["history"] = history_problems(A.everything())
+    except (TimeoutError, OSError) as e:
+        found["error"] = str(e); found["screen"] = A.text()[-1500:]
+    finally:
+        if A in Term.ALL:
+            A.close()
+    found["ok"] = (found.get("entry_stays") and found.get("not_caught_stays") and found.get("pages")
+                   and found.get("exit") == 0 and found.get("history") == [])
     return found
 
 
@@ -849,13 +947,12 @@ def ui_trade(runner, by_address):
         A.wait(r"Trades left today: 4/5")
         found["complete"] = True
         # The received Pokemon's Pokedex entry says who it came from.
-        for t, dex_no, other in ((A, 120, "Misty"), (B, 25, "Ash")):
+        for t, name, other in ((A, "staryu", "Misty"), (B, "pikachu", "Ash")):
             t.mark(); t.send("q"); t.wait(r"Page 1/")
-            index = dex_no - 1
-            for _ in range(index // 15):
-                t.send("\x1b[C"); t.pump(0.15)
-            for _ in range(index % 15):
-                t.send("\x1b[B"); t.pump(0.1)
+            t.mark(); t.send("/"); t.wait(r"Search:")        # jump straight to it (pages vary with window size)
+            for ch in name:
+                t.send(ch)
+            t.pump(0.4); t.mark(); t.send("\r"); t.wait(r"Page \d+/"); t.pump(0.3)
             t.mark(); t.send("\r")
             t.wait(rf"Traded: received from {other} on \d+ \w+ \d{{4}}")
             t.mark(); t.send("x"); t.wait(r"Page \d+/")
@@ -870,6 +967,8 @@ def ui_trade(runner, by_address):
                 if pid:
                     found[f"exit_{t.name}"] = os.WEXITSTATUS(st)
                     break
+        A.pump(0.3)
+        found["history"] = {t.name: history_problems(t.everything()) for t in (A, B)}
     except (TimeoutError, OSError) as e:
         found["error"] = str(e)
         found["pokedexes"] = (runner.pokedex("ash"), runner.pokedex("misty"))
@@ -1041,6 +1140,22 @@ def unit_tests():
     except col.FavouriteError:
         all_refused = True
     check("when they're all favourites, none can be traded", all_refused)
+    dex = "bulbasaur 1\npikachu 3\nstaryu 1\n"
+    (ts2.APP_DIR / "pokedex.txt").write_text(dex)
+    ts2.POKEDEX_HASH.write_text(hashlib.sha256(dex.encode()).hexdigest() + "\n")
+    got = col.receive({"name": "staryu", "shiny": False}, "staryu", False, "t" * 64, "Misty", "Ash")
+    try:
+        col.choose(got["id"], "staryu", False); kept_traded = False
+    except col.FavouriteError as e:
+        kept_traded = "came to you in a trade" in str(e)
+    try:
+        col.choose(None, "staryu", False); any_traded = False
+    except col.FavouriteError as e:
+        any_traded = "stay with you" in str(e)
+    check("a Pokemon you got in a trade can't be traded on (chosen, or as 'any' Staryu)", kept_traded and any_traded)
+    items, kept = ts2.trade_list()
+    check("the trade list leaves out ♥ favourites and Pokemon from trades, and counts how many it left out",
+          [(i["name"], i["count"]) for i in items] == [("bulbasaur", 1)] and kept == 4)
     col.set_nickname(a["id"], "")
     check("an empty nickname clears it", col.get(a["id"]).get("nickname") is None)
     hostile = col.clean_details({"name": "pikachu", "shiny": False, "nickname": "\x1b]0;pwn\x07", "met_level": True},
@@ -1103,6 +1218,16 @@ def unit_tests():
     finally:
         trade_ui.animate_send, trade_ui.animate_receive = real
     st.FILE.unlink()
+    flashed.clear()
+    page.flash = lambda text, colour=None: flashed.append(text)
+    page.items, page.kept, page.view = [], 2, "trainers"
+    on_trainers = page.can_trade()
+    shown_twice = bool(flashed)                   # the trainers page already shows why
+    page.view = "address"
+    on_address = page.can_trade()
+    check("nothing to trade: the trainers page says why once (no repeat flash); connecting by address says why",
+          not on_trainers and not shown_twice and not on_address and len(flashed) == 1
+          and "stay with you" in flashed[0])
 
     # Catch history (catch_history.py)
     import catch_history as ch
@@ -1216,6 +1341,44 @@ def unit_tests():
     os.environ[tr.PASSPHRASE_ENV] = "short"
     check("export file: a passphrase under 8 characters isn't allowed", refused(lambda: tr._passphrase(confirm=True)))
     del os.environ[tr.PASSPHRASE_ENV]
+
+    # A page is never cleared with ESC[2J (some terminals keep the old screen in
+    # the scroll history), and never drawn taller than the window (it would scroll).
+    import contextlib, io, device
+    real_size = device.terminal_size
+    try:
+        device.terminal_size = lambda: (60, 12)
+        device._last_size = None
+        drawn = io.StringIO()
+        with contextlib.redirect_stdout(drawn):
+            device.show([f"line {i}" for i in range(40)], width=40, keys=[("b", "Back")])
+        out = drawn.getvalue()
+        check("a page taller than the window fits in it: nothing scrolled into the history, no ESC[2J or ESC[3J",
+              "\x1b[2J" not in out and "\x1b[3J" not in out and scrolled_rows(out.encode(), 12) == 0
+              and "line 0" in out)
+    finally:
+        device.terminal_size = real_size
+        device._last_size = None
+
+    # The Pokedex list stays the same size whichever Pokemon is selected
+    import pokedex as pdx
+    pdx.GEN_DIR = __import__("pathlib").Path(REPO, "files", "gen_files")
+    real = pdx.traded_from, device.terminal_size
+    heights = []
+    try:
+        pdx.traded_from = lambda name: [{"peer": "Misty"}] if name == "bulbasaur" else []
+        device.terminal_size = lambda: (120, 50)
+        dex = {"bulbasaur": {"normal": 1, "shiny": 0}, "ivysaur": {"normal": 1, "shiny": 0}}
+        for cursor in (0, 1, 2):                    # traded, caught, not caught yet
+            drawn = io.StringIO()
+            with contextlib.redirect_stdout(drawn):
+                pdx.draw(1, cursor, pdx.load_generation(1), dex)
+            heights.append(drawn.getvalue().count("\n"))
+    finally:
+        pdx.traded_from, device.terminal_size = real
+        device._last_size = None
+    check("the Pokedex is the same size whichever Pokemon is selected (traded, caught or not caught)",
+          len(set(heights)) == 1)
 
     # Trading achievement rules
     import achievements as ach

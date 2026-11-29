@@ -12,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 
+import device
 import readchar
 import trade_lan as lan
 import trade_protocol as proto
@@ -231,8 +232,18 @@ class Animation:
                          lights=(True, True, True), status="Trading...", title="Trade")
 
     def pause(self, seconds):
-        if not self.skip and readchar.readkey_timeout(seconds) is not None:
-            self.skip = True
+        """Wait, or skip the rest if a key is pressed - not ↑ or ↓, which the
+        mouse wheel sends."""
+        end = time.monotonic() + seconds
+        while not self.skip:
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            key = readchar.readkey_timeout(left)
+            if key is None:
+                return
+            if key not in self.device.SCROLL_KEYS:
+                self.skip = True
 
 
 def animation_size(pokemons):
@@ -301,6 +312,7 @@ class TradePage:
         self.incoming = queue.Queue()        # channels for new trades
         self.notices = queue.Queue()         # text to flash in the status line
         self.items = []
+        self.kept = 0                        # Pokemon that can't be traded (♥ favourites, from trades)
         self.cursor = 0
         self.view = "trainers"               # trainers | address | connecting | session
         self.connecting = None               # {"label", "cancelled"} while connecting
@@ -374,7 +386,7 @@ class TradePage:
         debug("close: returned")
 
     def refresh_items(self):
-        self.items = store.tradeable_pokemon()
+        self.items, self.kept = store.trade_list()
         self.cursor = max(0, min(self.cursor, len(self.items) - 1))
         self._journal_at = 0            # trades may have changed: re-read on next draw
 
@@ -462,7 +474,7 @@ class TradePage:
                 self.close()
 
     def loop(self):
-        sys.stdout.write("\033[2J")
+        device.clear()
         last_draw = 0
         while True:
             if self.pump() or time.monotonic() - last_draw > 0.5:
@@ -500,7 +512,7 @@ class TradePage:
             elif store.trades_left_today() == 0:
                 busy = f"{name} has no trades left today."
             elif not self.items:
-                busy = f"{name} has no Pokemon to trade yet."
+                busy = f"{name} has no Pokemon they can trade." if self.kept else f"{name} has no Pokemon to trade yet."
             else:
                 busy = None
             if busy:
@@ -538,7 +550,7 @@ class TradePage:
         self.session = None
         self.picking = None
         self.view = "trainers"
-        sys.stdout.write("\033[2J")
+        device.clear()
         self.refresh_items()
         message = f"Trade complete! You got {store.display(result['got'])} from {result['peer']}."
         unlocked = self.new_achievements()
@@ -583,10 +595,17 @@ class TradePage:
             return max(0, (cursor // PAGE_SIZE - 1) * PAGE_SIZE)
         return cursor
 
+    def nothing_to_trade(self):
+        """Why there's nothing to trade."""
+        if self.kept:
+            return "None of your Pokemon can be traded: ♥ favourites and ones you got in trades stay with you."
+        return "You don't have any Pokemon to trade yet - catch some first!"
+
     def can_trade(self):
         """True if a trade can start now; otherwise says why."""
         if not self.items:
-            self.flash("You don't have any Pokemon to trade yet - catch some first!", RED)
+            if self.view != "trainers":              # the trainers page already says why, right there
+                self.flash(self.nothing_to_trade(), YELLOW if self.kept else RED)
             return False
         if store.trades_left_today() == 0:
             self.flash(f"You've used all {store.DAILY_LIMIT} trades for today.", RED)
@@ -685,7 +704,7 @@ class TradePage:
                                     "★ = shiny"], slots=("Trade", f"{len(entries)} kinds"), status="Search")
         if found:
             self.cursor = found["index"]
-        sys.stdout.write("\033[2J")
+        device.clear()
 
     def offer_lines(self, snap):
         """One line about each Pokemon on offer (nature, when caught, by whom)."""
@@ -702,11 +721,12 @@ class TradePage:
         return mine, theirs
 
     def individuals(self, item):
-        """Your Pokemon of this kind, each with its own story (oldest first)."""
+        """Your Pokemon of this kind that can be traded, each with its own story
+        (oldest first). ♥ favourites and ones you got in trades stay with you."""
         try:
             import collection
             with store.pokedex_lock():
-                return collection.of_kind(item["name"], item["shiny"])
+                return [r for r in collection.of_kind(item["name"], item["shiny"]) if collection.can_trade(r)]
         except Exception:
             return []
 
@@ -741,6 +761,8 @@ class TradePage:
         snap = self.session.snapshot()
         phase = snap["phase"]
         if phase in ("failed", "pending"):
+            if key in device.SCROLL_KEYS:
+                return                   # the mouse wheel, not a key press
             self.session = None
             self.picking = None
             self.view = "trainers"
@@ -817,7 +839,7 @@ class TradePage:
         nearby = len(self.discovery.nearby()) if self.discovery else 0
         info = [f"{BOLD}POKEMON TRADING{RESET}", "", proto.clean_name(self.trainer["name"]),
                 f"Level {self.trainer['level']}", "", f"Trades left: {left}/{store.DAILY_LIMIT}",
-                f"Trainers nearby: {nearby}", f"Your Pokemon: {sum(i['count'] for i in self.items)}"]
+                f"Trainers nearby: {nearby}", f"Pokemon to trade: {sum(i['count'] for i in self.items)}"]
         return info, ("Trade", f"{left}/{store.DAILY_LIMIT} left"), (True, nearby > 0, left > 0), "Trade"
 
     def header(self, s):
@@ -832,8 +854,12 @@ class TradePage:
 
     def pokemon_rows(self, s, highlight=True):
         if not self.items:
-            s.row(f"{RED}You don't have any Pokemon to trade yet.{RESET}")
-            s.row(f"{GREEN}Open a few terminals to catch some first!{RESET}")
+            if self.kept:
+                s.row(f"{YELLOW}None of your Pokemon can be traded.{RESET}")
+                s.row(f"{GREY}♥ favourites and traded ones stay with you.{RESET}")
+            else:
+                s.row(f"{RED}You don't have any Pokemon to trade yet.{RESET}")
+                s.row(f"{GREEN}Open a few terminals to catch some first!{RESET}")
             for _ in range(PAGE_SIZE - 2):
                 s.row()
             return
@@ -843,13 +869,15 @@ class TradePage:
                 s.row()
                 continue
             it = self.items[i]
-            text = f"{store.display(it).replace(' (shiny)', ''):<16} {'★ shiny' if it['shiny'] else '':<8}[Owned: {it['count']}]"
+            text = f"{store.display(it).replace(' (shiny)', ''):<16} {'★ shiny' if it['shiny'] else '':<8}[Can trade: {it['count']}]"
             if i == self.cursor and highlight:
                 s.row(f"{INVERT}> {text}{RESET}")
             else:
                 s.row(f"  {text}")
         pages = max(1, (len(self.items) + PAGE_SIZE - 1) // PAGE_SIZE)
-        s.row(f"{GREY}Page {self.cursor // PAGE_SIZE + 1}/{pages}{RESET}")
+        page = f"Page {self.cursor // PAGE_SIZE + 1}/{pages}"
+        hidden = "♥ favourites & traded Pokemon hidden" if self.kept else ""   # they can't be traded
+        s.row(f"{GREY}{page}{' ' * max(1, WIDTH - len(page) - len(hidden))}{hidden}{RESET}")
 
     def footer(self, s, keys):
         """keys: [(key, label)] for the device's buttons; then any message."""
@@ -910,7 +938,7 @@ class TradePage:
         s.row(f"{GREY}Your address: {self.address_text}{RESET}")
         self.pending_line(s)
         if not self.items:
-            s.wrap("You don't have any Pokemon to trade yet - catch some first!", RED)
+            s.wrap(self.nothing_to_trade(), YELLOW if self.kept else RED)
         self.footer(s, [("⏎", "Invite"), ("↑↓", "Move"), ("c", "Address"), ("q", "Back")])
 
     def discovery_help(self, s):
@@ -1026,8 +1054,10 @@ class TradePage:
         s.center(f"{YELLOW}{title}{RESET}"); s.sep()
         s.wrap(text, colour)
         s.keys = [("any", "Back")]
-        s.show()
-        readchar.readkey()
+        while True:
+            s.show()
+            if device.wait_for_key() is not None:      # None: the window was resized, redraw
+                break
 
 
 def open_trade_page():

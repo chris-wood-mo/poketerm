@@ -200,28 +200,41 @@ def get(pid):
 # ---------------------------------------------------------------------------
 # Trading (called by trade_store with the Pokedex lock held)
 # ---------------------------------------------------------------------------
+def can_trade(rec):
+    """Whether this Pokemon can go in a trade. ♥ favourites stay with you, and
+    so do Pokemon you got in a trade: only ones you caught can be traded."""
+    return not rec.get("favourite") and not rec.get("history")
+
+
 def choose(pid, name, shiny):
     """The Pokemon that will go in a trade (nothing is changed yet). If `pid`
-    isn't one we have (e.g. its record was lost), the oldest of that kind goes."""
-    have = _replay(_events())
+    isn't one we have (e.g. its record was lost), the oldest of that kind that
+    can be traded goes."""
+    have = {r["id"]: r for r in reconcile()}    # every Pokemon in the Pokedex, even ones without a record yet
     rec = have.get(pid) if pid else None
+    title = name.replace('-', ' ').title()
     if rec and rec.get("favourite"):
-        raise FavouriteError(f"That {name.replace('-', ' ').title()} is one of your favourites, so it can't be "
+        raise FavouriteError(f"That {title} is one of your favourites, so it can't be "
                              f"traded. Unmark it in the Pokedex first.")
+    if rec and rec.get("history"):
+        raise FavouriteError(f"That {title} came to you in a trade, so it can't be traded again.")
     if not rec or rec.get("name") != name or bool(rec.get("shiny")) != bool(shiny):
-        same = [r for r in have.values() if r.get("name") == name and bool(r.get("shiny")) == bool(shiny)
-                and not r.get("favourite")]
-        same.sort(key=lambda r: (r.get("caught_at") is not None, r.get("caught_at") or ""))
+        kind = [r for r in have.values() if r.get("name") == name and bool(r.get("shiny")) == bool(shiny)]
+        same = sorted((r for r in kind if can_trade(r)),
+                      key=lambda r: (r.get("caught_at") is not None, r.get("caught_at") or ""))
         rec = same[0] if same else None
-        if rec is None and any(r.get("name") == name and bool(r.get("shiny")) == bool(shiny)
-                               and r.get("favourite") for r in have.values()):
-            raise FavouriteError(f"All your {name.replace('-', ' ').title()} are favourites, so none can be "
-                                 f"traded. Unmark one in the Pokedex first.")
+        if rec is None and kind:
+            if all(r.get("favourite") for r in kind):
+                raise FavouriteError(f"All your {title} are favourites, so none can be "
+                                     f"traded. Unmark one in the Pokedex first.")
+            raise FavouriteError(f"None of your {title} can be traded: ♥ favourites and Pokemon "
+                                 f"you got in trades stay with you.")
     return rec
 
 
 class FavouriteError(Exception):
-    """A trade tried to send a Pokemon marked as a favourite."""
+    """A trade tried to send a Pokemon that stays with you: a ♥ favourite, or
+    one you got in a trade (see can_trade)."""
 
 
 def set_nickname(pid, nickname):

@@ -32,11 +32,10 @@ INVERT  = "\033[7m"
 # Terminal helpers
 # -----------------------
 def clear():
-    # \033[2J: Clear entire screen
-    # \033[H: Move cursor to home (top-left)
-    # \033[3J: Clear scrollback buffer
-    sys.stdout.write("\033[2J\033[H\033[3J")
-    sys.stdout.flush()
+    """Blank the screen - in place, never with ESC[2J or ESC[3J, which would
+    put old screens in (or wipe) your scroll history (see device.fullscreen())."""
+    import device
+    device.clear()
 
 def hide_cursor():
     sys.stdout.write("\033[?25l")
@@ -170,6 +169,7 @@ def home_region(name):
     return "Unknown"
 
 
+INFO_ROWS = 10                                  # the list's info panel: always this tall
 INFO_SOFT = "\033[38;5;65m"                      # lighter text on the green display
 INFO_RULE = f"{INFO_SOFT}{'─' * 28}\033[0m"     # a divider on the green display
 _region_cache = {}
@@ -330,9 +330,18 @@ def row(text, selected, width):
     return f"{INVERT}> {plain:<{width - 2}}{RESET}"
 
 
+LIST_KEYS = [("↑↓", "Move"), ("←→", "Page"), ("⏎", "Entry"), ("/", "Search"), ("s", "Settings"),
+             ("p", "Trainer"), ("h", "History"), ("a", "Awards"), ("t", "Trade"), ("q", "Quit")]
+
+
 def list_page_size():
+    """List rows per page: enough to fill the screen beside the right half (its
+    info panel and buttons), so there's no gap under the list, but never more
+    than the window has room for."""
     import device
-    return max(3, device.screen_rows(LIST_WIDTH, MAX_PAGE + LIST_HEADER) - LIST_HEADER)
+    right = device.right_height([""] * INFO_ROWS, LIST_KEYS)
+    fill = right - (device.TOP_ROWS + device.BEZEL_ROWS + device.BOTTOM_ROWS) - LIST_HEADER
+    return max(3, device.screen_rows(LIST_WIDTH, max(MAX_PAGE, fill) + LIST_HEADER) - LIST_HEADER)
 
 
 def draw(gen, cursor, pkm_list, pokedex):
@@ -401,8 +410,10 @@ def draw(gen, cursor, pkm_list, pokedex):
     else:
         info += ["Not caught yet", "", f"{INFO_SOFT}Keep opening terminals{RESET}",
                  f"{INFO_SOFT}to find one!{RESET}"]
-    keys = [("↑↓", "Move"), ("←→", "Page"), ("⏎", "Entry"), ("/", "Search"), ("s", "Settings"),
-            ("p", "Trainer"), ("h", "History"), ("a", "Awards"), ("t", "Trade"), ("q", "Quit")]
+    # Always as tall as its longest version (a caught, traded Pokemon: 10 lines),
+    # so the Pokedex doesn't change size as you move through the list.
+    info += [""] * (INFO_ROWS - len(info))
+    keys = LIST_KEYS
     device.show(lines, width=W, info=info, keys=keys,
                 slots=(f"Gen {gen}", f"Page {page}/{pages}"),
                 lights=(True, sh > 0, n > 0 or sh > 0),
@@ -447,7 +458,7 @@ def draw_details(name, has_normal, has_shiny, showcase=False):
                              f"{'Check your internet connection':^40}", f"{'and try again.':^40}"],
                             width=40, info=[f"{BOLD}{pretty(name).upper()}{RESET}", "", "No data yet"],
                             keys=[("any", "Back")], lights=(True, False, False), status="Offline?")
-                if device.readkey() is not None:
+                if device.wait_for_key() is not None:
                     return
 
     pid = data["id"]
@@ -610,10 +621,14 @@ def draw_details(name, has_normal, has_shiny, showcase=False):
                 if key in (readchar.key.LEFT, readchar.key.RIGHT, "s"):
                     current = other           # normal <-> shiny
                     continue
+                if key in device.SCROLL_KEYS:
+                    continue                  # the mouse wheel: nothing to scroll here
                 break
             if len(group) > 1 and key in (readchar.key.LEFT, readchar.key.RIGHT, readchar.key.UP, readchar.key.DOWN):
                 step = 1 if key in (readchar.key.RIGHT, readchar.key.DOWN) else -1
                 picks[current] = (pick + step) % len(group)
+            elif key in device.SCROLL_KEYS:
+                pass                          # just one (the mouse wheel sends these): stay
             elif key == "s" and groups[other]:
                 current = other
             elif rec and key == "f":
@@ -734,15 +749,21 @@ def main():
                                                 "", "Not caught yet"],
                                 keys=[("any", "Back")], slots=(f"Gen {gen}", ""), lights=(True, False, False),
                                 status="Keep catching!")
-                    device.readkey()
+                    device.wait_for_key()
     finally:
         show_cursor()
-        print(RESET)
+        sys.stdout.write(RESET)
+        sys.stdout.flush()
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1].lower() in ("-h", "--help", "help"):
         print_help()          # no trainer profile needed just to read the help
         sys.exit(0)
-    clear()
-    trainer.load_trainer_profile()
-    main()
+    import device
+    try:
+        with device.fullscreen():     # off the scroll history; quitting restores the terminal
+            clear()
+            trainer.load_trainer_profile()
+            main()
+    except KeyboardInterrupt:
+        sys.exit(130)                 # Ctrl+C: just quit

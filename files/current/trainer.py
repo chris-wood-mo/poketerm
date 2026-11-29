@@ -19,8 +19,8 @@ TRAINER_FILE = Path.home() / ".local/share/poketerm/trainer.json"
 GEN_DIR = Path.home() / ".local/share/poketerm/gen_files"
 
 def clear():
-    sys.stdout.write("\033[2J\033[H\033[3J")
-    sys.stdout.flush()
+    import device
+    device.clear()          # in place, not ESC[2J / ESC[3J (see device.fullscreen())
 
 # -----------------------
 # ANSI colours

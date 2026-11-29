@@ -412,20 +412,39 @@ def recover():
 
 
 def tradeable_pokemon():
-    """[{name, shiny, count}] the trainer can offer, in dex order, excluding
-    anything already in escrow."""
+    """[{name, shiny, count}] the trainer can offer (see trade_list)."""
+    return trade_list()[0]
+
+
+def trade_list():
+    """([{name, shiny, count}], kept): the Pokemon the trainer can offer, in dex
+    order, and how many they have that can't be traded - ♥ favourites, and
+    Pokemon they got in trades, stay with them. Anything in escrow is already
+    out of the Pokedex."""
     recover()
+    coll, records = _collection(), None
     with pokedex_lock():
         text = _read_pokedex()
         if not _pokedex_untampered(text):
             raise TradeError("Your Pokedex was changed outside poketerm, so trading is paused. "
                              "Run `poketerm --fix-pokedex` to repair it.")
         counts = _parse(text)
+        if coll:
+            try:
+                records = coll.reconcile()      # one record per Pokemon in the Pokedex
+            except Exception:
+                records = None                  # without them, every one is offered (the trade still checks)
+    kept = 0
+    for rec in records or []:
+        key = (rec.get("name"), bool(rec.get("shiny")))
+        if counts.get(key, 0) > 0 and not coll.can_trade(rec):
+            counts[key] -= 1
+            kept += 1
     order = dex_order()
     items = [{"name": n, "shiny": s, "count": c} for (n, s), c in counts.items()
              if c > 0 and n in order]
     items.sort(key=lambda i: (order[i["name"]], i["shiny"]))
-    return items
+    return items, kept
 
 
 # ---------------------------------------------------------------------------
