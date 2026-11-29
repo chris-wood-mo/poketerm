@@ -1386,6 +1386,22 @@ def unit_tests():
     check("the Pokedex is the same size whichever Pokemon is selected (traded, caught or not caught)",
           len(set(heights)) == 1)
 
+    # The right half's key buttons never collide with the lights, whatever the page
+    # (short pages with little on the green display used to push them down)
+    strip = re.compile(r"\x1b\[[0-9;]*m")
+    hidden = 0
+    for info_n in range(0, 7):
+        for k in range(1, device.MAX_KEYS + 1):
+            keys = [(chr(97 + i), f"Key{i}") for i in range(k)]
+            for h in range(1, 21):
+                frame = [strip.sub("", r) for r in device._device(
+                    [f"x{i}" for i in range(h)], 46, [f"i{i}" for i in range(info_n)], keys, ("A", "B"),
+                    (True, True, True), "S", "full")]
+                rows = [i for i, r in enumerate(frame) if any(f"{c}  {l}" in r for c, l in keys)]
+                if any(not any(f"{c}  {l}" in r for r in frame) for c, l in keys) or max(rows) >= len(frame) - 7:
+                    hidden += 1
+    check("every key button is fully shown above the lights, on any page (short ones too)", hidden == 0)
+
     # Trading achievement rules
     import achievements as ach
     def t(gave, got, peer="a" * 64, day="2026-11-25", gs=False, rs=False):

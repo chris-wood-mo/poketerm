@@ -566,7 +566,9 @@ def _slim(lines, width, info, keys, slots, lights, status):
 def right_height(info, keys):
     """Rows the right half needs for this info and these keys."""
     key_rows = _button_rows(list(keys)[:MAX_KEYS], RIGHT_WIDTH - 6, BUTTON_COLUMNS)
-    return 3 + 5 + (len(info) + 2) + key_rows * 2 + 9
+    # The green display is never shorter than 5 rows (see _right_half): count it
+    # the same way, or the keys would be pushed down onto the lights.
+    return 3 + 5 + max(5, len(info) + 2) + key_rows * 2 + 9
 
 
 def _device(lines, width, info, keys, slots, lights, status, mode):
