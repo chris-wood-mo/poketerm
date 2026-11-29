@@ -241,6 +241,18 @@ def fullscreen():
     if not sys.stdout.isatty():
         yield
         return
+    # No echo for the whole visit, not just while a key is being read: keys that
+    # arrive while a page is drawing (the mouse wheel sends ↑ ↓ in bursts) would
+    # otherwise be echoed onto the screen as ^[[A ^[[B.
+    saved = None
+    try:
+        import termios
+        import tty
+        if sys.stdin.isatty():
+            saved = termios.tcgetattr(sys.stdin.fileno())
+            tty.setcbreak(sys.stdin.fileno(), termios.TCSANOW)
+    except (ImportError, OSError):
+        saved = None
     sys.stdout.write("\x1b[?1049h\x1b[H")
     sys.stdout.flush()
     try:
@@ -248,6 +260,8 @@ def fullscreen():
     finally:
         sys.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l")     # colours off, cursor on, your terminal back
         sys.stdout.flush()
+        if saved is not None:
+            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, saved)
 
 
 def blank():

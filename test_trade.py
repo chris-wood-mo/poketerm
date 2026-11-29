@@ -558,7 +558,7 @@ print("{}")""")
         self.set_pokedex("ash", ["bulbasaur 1"])
         f = scroll_actions(self)
         self.check("full screen: every page (and the trade page) leaves nothing in the scroll history, quitting "
-                   "gives the terminal back, and the mouse wheel doesn't close pages", f.get("ok"), f)
+                   "gives the terminal back, and the mouse wheel neither closes pages nor shows ^[[A", f.get("ok"), f)
 
         # 10c. Search in the real Pokedex
         self.set_pokedex("ash", ash0)
@@ -869,6 +869,11 @@ def scroll_actions(runner):
             A.mark(); A.send(key); A.wait(title)
             A.mark(); A.send(back); A.wait(r"Page \d+/")
         found["pages"] = True
+        A.mark()
+        for i in range(60):                     # the mouse wheel: arrows a few ms apart, while pages redraw
+            A.send("\x1b[B" if i % 3 else "\x1b[A"); time.sleep(0.004)
+        A.pump(0.8)
+        found["no_echo"] = "^[" not in A.text()   # not echoed onto the screen as ^[[A / ^[[B
         A.send("q")
         end = time.time() + 10
         while time.time() < end:
@@ -885,6 +890,7 @@ def scroll_actions(runner):
         if A in Term.ALL:
             A.close()
     found["ok"] = (found.get("entry_stays") and found.get("not_caught_stays") and found.get("pages")
+                   and found.get("no_echo")
                    and found.get("exit") == 0 and found.get("history") == [])
     return found
 
