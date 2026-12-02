@@ -244,9 +244,21 @@ def clean_evs(evs):
     return out
 
 
-def _fill(rec, pid):
-    """Gender, ability and friendship for a Pokemon from before they existed."""
+def _your_name():
+    """Your trainer name, or None before you've chosen one (it's "None" until then)."""
+    try:
+        name = json.loads((APP_DIR / "trainer.json").read_text()).get("name")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return _clean_name(name) if isinstance(name, str) and name.strip() and name != "None" else None
+
+
+def _fill(rec, pid, you=None):
+    """Gender, ability and friendship for a Pokemon from before they existed, and
+    its trainer: one you caught before you'd chosen your name is yours."""
     name = rec.get("name", "")
+    if rec.get("original_trainer") in (None, "None") and not rec.get("history") and not rec.get("legacy"):
+        rec["original_trainer"] = you
     if rec.get("gender") not in GENDERS:
         # None too: one from before genders, or traded from a poketerm before 1.1, gets its
         # own (from its id, so it never changes). A genderless species stays None.
@@ -265,6 +277,7 @@ def _fill(rec, pid):
 def _replay(events):
     """{id: record} of the Pokemon you have now, in the order you got them."""
     have = {}
+    you = _your_name()
     for e in events:
         kind, pid = e["e"], e["id"]
         if kind in ("caught", "legacy", "received", "returned"):
@@ -273,7 +286,7 @@ def _replay(events):
                 have[pid] = dict(rec, id=pid)
                 if not isinstance(rec.get("ivs"), dict):
                     have[pid]["ivs"] = ivs_for(pid)          # from before IVs: its own, not perfect ones
-                _fill(have[pid], pid)
+                _fill(have[pid], pid, you)
         elif kind in ("sent", "released"):
             have.pop(pid, None)
         elif kind == "renamed" and pid in have:
@@ -372,7 +385,8 @@ def record_catch(name, shiny, trainer, caught_at=None, level=None):
     rec = {
         "name": name, "shiny": bool(shiny), "caught_at": caught_at or now(),
         "nature": random.choice(NATURES), "catch_no": max(caught_before, had) + 1,
-        "original_trainer": _clean_name(trainer), "history": [],
+        "original_trainer": _clean_name(trainer) if isinstance(trainer, str) and trainer not in ("", "None") else None,
+        "history": [],
         "met_level": level if isinstance(level, int) and not isinstance(level, bool) and 0 <= level <= 1000 else None,
         "ivs": {s: random.randint(0, 31) for s in STATS},     # hidden 0-31 per stat, as in the games
         "exp": _start_exp(name),
@@ -627,7 +641,7 @@ def clean_details(details, name, shiny):
         "caught_at": caught if isinstance(caught, str) and TIME_RE.match(caught) else None,
         "nature": nature if nature in NATURES else None,
         "catch_no": num if isinstance(num, int) and not isinstance(num, bool) and 0 < num < 10**7 else None,
-        "original_trainer": _clean_name(ot) if isinstance(ot, str) and ot.strip() else None,
+        "original_trainer": _clean_name(ot) if isinstance(ot, str) and ot.strip() and ot != "None" else None,
         "history": history[-MAX_HISTORY:],
         "legacy": bool(details.get("legacy")) and not caught,
         "nickname": clean_nickname(details.get("nickname")),

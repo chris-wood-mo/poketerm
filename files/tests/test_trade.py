@@ -2495,6 +2495,21 @@ def unit_tests():
           "Record vs trainers" in _heads["battle"] and "left today" not in _heads["battle"]
           and "Trades left today: 5/5" in _heads["trade"])
 
+    # Catches made before you chose your trainer name are still yours, never "by None"
+    _cl6 = __import__("collection")
+    _keep_you = _cl6._your_name
+    try:
+        _cl6._your_name = lambda: "Ash"
+        _mine, _theirs = {"name": "pidgey", "original_trainer": "None", "history": []}, \
+            {"name": "pidgey", "original_trainer": None, "history": [{"from": "Misty"}]}
+        _cl6._fill(_mine, "p1", "Ash"); _cl6._fill(_theirs, "p2", "Ash")
+    finally:
+        _cl6._your_name = _keep_you
+    check("a Pokemon caught before you chose your name is yours ('by Ash', not 'by None'); a traded one isn't changed",
+          _mine["original_trainer"] == "Ash" and _theirs["original_trainer"] is None
+          and _cl6.clean_details({"name": "pidgey", "shiny": False, "original_trainer": "None"}, "pidgey", False)
+          ["original_trainer"] is None)
+
     # A Pokemon traded from a poketerm before 1.1 arrives with no gender: it gets its own
     _cl5 = __import__("collection")
     _r1, _r2 = {"name": "bellsprout", "gender": None}, {"name": "magnemite", "gender": None}

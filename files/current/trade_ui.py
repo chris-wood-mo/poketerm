@@ -202,8 +202,12 @@ class Animation:
         # changes shape between sending and receiving.
         self.W, self.H = size or animation_size([pokemon])
         self.left = (self.W - self.sw) // 2
-        self.top = 2
-        self.ball_y = self.top + max(0, (self.sh - BALL_H) // 2)
+        # The Pokemon and its Poke Ball sit in the middle of the space both animations
+        # share (rows 2 .. H-3), so the ball is in the same place for a small Pokemon
+        # and a big one, sending and receiving.
+        area = self.H - 4
+        self.top = 2 + max(0, (area - self.sh) // 2)
+        self.ball_y = 2 + max(0, (area - BALL_H) // 2)
         self.heading = heading
         self.pokemon = pokemon
         self.peer = peer_name
