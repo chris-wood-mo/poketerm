@@ -19,8 +19,8 @@ TRAINER_FILE = Path.home() / ".local/share/poketerm/trainer.json"
 GEN_DIR = Path.home() / ".local/share/poketerm/gen_files"
 
 def clear():
-    sys.stdout.write("\033[2J\033[H\033[3J")
-    sys.stdout.flush()
+    import device
+    device.clear()          # in place, not ESC[2J / ESC[3J (see device.fullscreen())
 
 # -----------------------
 # ANSI colours
@@ -103,18 +103,22 @@ RANK_TIERS = {
 # -----------------------
 # Helpers
 # -----------------------
-def choose_from_list(title, options):
-    print(f"\n{title}")
-    print("-" * len(title))
-    for i, opt in enumerate(options, 1):
-        print(f"{i}) {opt}")
+SETUP_INFO = ["TRAINER SETUP", "", "Answer on the screen", "and press Enter."]
 
+
+def choose_from_list(title, options, header=()):
+    import device
+    error = ""
     while True:
-        choice = input("Select option: ").strip()
-        if choice.isdigit():
-            idx = int(choice) - 1
-            if 0 <= idx < len(options):
-                return options[idx]
+        lines = list(header) + [f"{YELLOW}{title}{RESET}", ""]
+        lines += [f"  {i:>2}) {opt}" for i, opt in enumerate(options, 1)]
+        if error:
+            lines += ["", f"{RED}{error}{RESET}"]
+        choice = device.prompt(lines, "Select option:", info=SETUP_INFO,
+                               slots=("Setup", ""), max_len=3, allowed=str.isdigit).strip()
+        if choice.isdigit() and 1 <= int(choice) <= len(options):
+            return options[int(choice) - 1]
+        error = f"✖ Type a number from 1 to {len(options)}."
 
 def get_pokemon_color_code(pokemon_name: str) -> int:
     name = normalize_name(pokemon_name)
@@ -317,15 +321,19 @@ def build_global_lookup():
     return all_pokemon
 
 def choose_favourite_pokemon(max_dex, all_pokemon_list):
-    print("\nChoose 6 favourite Pokemon")
-    print("• Enter a Pokemon name (e.g. Bulbasaur)")
-    print(f"• Or enter a National Dex number (1–{max_dex})")
-    print("• No duplicates\n")
-
-    favourites = []
-
+    import device
+    favourites, note = [], ""
     while len(favourites) < 6:
-        raw = input(f"Favourite {len(favourites)+1}/6: ").strip()
+        lines = [f"{YELLOW}Choose 6 favourite Pokemon{RESET}", "",
+                 "• Enter a Pokemon name (e.g. Bulbasaur)",
+                 f"• Or a National Dex number (1-{max_dex})", "• No duplicates", ""]
+        for i, dex in enumerate(favourites, 1):
+            name = next(n for d, n in all_pokemon_list if d == dex)
+            lines.append(f"  {GREEN}✔{RESET} {i}) #{dex:03d} {name.title()}")
+        if note:
+            lines += ["", note]
+        raw = device.prompt(lines, f"Favourite {len(favourites)+1}/6:", info=SETUP_INFO,
+                            slots=("Setup", f"{len(favourites)}/6 chosen")).strip()
         if not raw:
             continue
 
@@ -336,19 +344,19 @@ def choose_favourite_pokemon(max_dex, all_pokemon_list):
         elif raw.isdigit():
             dex = int(raw)
             if dex < 1 or dex > max_dex:
-                print(f"  ✖ Dex number must be between 1 and {max_dex}")
+                note = f"{RED}✖ Dex number must be between 1 and {max_dex}{RESET}"
                 continue
         else:
-            print("  ✖ Unknown Pokemon name")
+            note = f"{RED}✖ Unknown Pokemon name{RESET}"
             continue
 
         if dex in favourites:
-            print("  ✖ Pokemon already selected")
+            note = f"{RED}✖ Pokemon already selected{RESET}"
             continue
 
         favourites.append(dex)
         name = next(n for d, n in all_pokemon_list if d == dex)
-        print(f"  ✔ Added #{dex} {name.title()}")
+        note = f"{GREEN}✔ Added #{dex} {name.title()}{RESET}"
 
     return favourites
 
@@ -356,15 +364,15 @@ def choose_favourite_pokemon(max_dex, all_pokemon_list):
 # Trainer Creation
 # -----------------------
 def create_trainer_profile(editing=False):
-    if editing:
-        print("\nEditing profile...")
-    else:
-        print("\nWelcome, Trainer!")
-        print("-----------------")
+    import device
+    header = [f"{YELLOW}{'Editing profile' if editing else 'Welcome, Trainer!'}{RESET}", ""]
 
-    name = ""
+    name, error = "", ""
     while not (name.isalpha() and len(name) <= 12):
-        name = input("Trainer name (letters only): ").strip().title()
+        lines = header + ["What's your name?"] + (["", f"{RED}{error}{RESET}"] if error else [])
+        name = device.prompt(lines, "Trainer name (letters only):", info=SETUP_INFO,
+                             slots=("Setup", ""), max_len=12).strip().title()
+        error = "✖ Letters only, up to 12 of them."
 
     regions = list(HOME_TOWNS.keys())
     region = choose_from_list("Choose your home region", regions)
@@ -434,18 +442,24 @@ def render_trainer_profile(gen_progress):
     def dashed_line():
         return f"{RED}├{'─'*(WIDTH+2)}┤{RESET}"
 
+    def xp_gauge(xp, needed, width):
+        """XP towards the next level, for the green display: filled in its dark
+        green, the rest in a lighter green."""
+        filled = int(width * min(xp, needed) / max(1, needed))
+        return f"{'▆' * filled}\033[38;5;108m{'▆' * (width - filled)}\033[0m"
+
     def bar(done, total, width=20):
+        """A gauge like the Pokemon stat bars: the caught part coloured, the rest
+        a faint track. "▆" leaves a gap above each bar, so stacked bars (one per
+        generation) stay separate instead of merging into one block."""
+        track = "\033[38;5;238m"
         if total == 0:
-            return "░" * width
-        
+            return f"{track}{'▆' * width}{RESET}"
         filled = int(width * done / total)
-        
-        fill_color = GREEN if done == total else YELLOW if done > 0 else RED
-        
         if done > 0 and filled == 0:
             filled = 1
-            
-        return f"{fill_color}{'█' * filled}{RESET}{'░' * (width - filled)}"
+        fill_color = GREEN if done == total else YELLOW
+        return f"{fill_color}{'▆' * filled}{track}{'▆' * (width - filled)}{RESET}"
 
     def get_pokemon_name(dex):
         return next((n for d, n in all_pokemon_list if d == dex), f"#{dex}")
@@ -465,60 +479,157 @@ def render_trainer_profile(gen_progress):
     else:
         next_lvl_req = (lvl + 1) * 500
         
-    xp_bar_display = bar(current_xp, next_lvl_req, width=25)
+    import device
+    W = 46
+    GREY = "\033[38;5;245m"
+    BOLD = "\033[1m"
 
+    LABEL_W = 13
+
+    def heading(text):
+        return f"{YELLOW}{BOLD}{text}{RESET}"
+
+    def field(label, value):
+        return f"  {GREY}{label:<{LABEL_W}}{RESET}{value}"
+
+    def nice_date(iso):
+        try:
+            d = date.fromisoformat(str(iso)[:10])
+        except ValueError:
+            return str(iso) if iso else "-"
+        return f"{d.day} {d.strftime('%b %Y')}"
+
+    def section_profile():
+        return [
+            heading("TRAINER"),
+            field("Name", trainer["name"]),
+            field("Region", trainer["region"] or "-"),
+            field("Home town", trainer["hometown"] or "-"),
+            field("Started", nice_date(trainer.get("created"))),
+            "",
+            heading("PROGRESS"),
+            field("Level", f"{BOLD}{lvl}{RESET}"),
+            field("XP", f"{bar(current_xp, next_lvl_req, width=14)} {current_xp:,}/{next_lvl_req:,}"),
+            field("Lifetime XP", f"{lifetime_xp:,}"),
+            field("Rank", rank),
+        ]
+
+    def section_streaks():
+        today = date.today()
+        try:
+            last = date.fromisoformat(str(streak_last_date)[:10])
+        except ValueError:
+            last = None
+        # The saved streak only changes when you catch, so work out whether it's still alive.
+        alive = last is not None and (today - last).days <= 1
+        current = streak_current if alive else 0
+        caught_today = daily_catch_count if trainer.get("daily_catch", {}).get("date") == today.isoformat() else 0
+        if last == today:
+            note = f"{GREEN}✔ Streak safe today - see you tomorrow!{RESET}"
+        elif alive:
+            note = f"{YELLOW}Catch one today to make it {current + 1} days.{RESET}"
+        else:
+            note = f"{GREY}Open a terminal to start a new streak.{RESET}"
+        days = lambda n: f"{n} day{'s' if n != 1 else ''}"
+        rows = [
+            heading("STREAK"),
+            field("Current", f"{BOLD}{days(current)}{RESET}"),
+            field("Longest", days(max(streak_longest, current))),
+            "",
+            heading("TODAY"),
+            field("Caught", f"{caught_today} Pokemon"),
+            field("Last catch", nice_date(streak_last_date) if last else "-"),
+            "",
+            heading("LAST 7 DAYS"),
+        ]
+        # One dot per day, from the catch times recorded since 1.0.
+        caught_days = set()
+        try:
+            import collection
+            for e in collection._events():
+                if e.get("e") == "caught" and isinstance(e.get("pokemon"), dict):
+                    caught_days.add(str(e["pokemon"].get("caught_at", ""))[:10])
+        except Exception:
+            pass
+        if last:
+            caught_days.add(last.isoformat())
+        week = [today - timedelta(days=n) for n in range(6, -1, -1)]
+        rows.append("  " + "".join(f"{GREY}{d.strftime('%a'):<5}{RESET}" for d in week))
+        rows.append("  " + "".join(
+            (f"{GREEN}●{RESET}" if d.isoformat() in caught_days else f"{GREY}·{RESET}") + " " * 4 for d in week))
+        return rows + ["", note]
+
+    def section_completion():
+        rows = []
+        for gen in sorted(gen_progress):
+            caught, total = gen_progress[gen]
+            done = caught == total and total > 0
+            colour = GREEN if done else YELLOW if caught > 0 else RED
+            rows.append(f"Gen {gen}  {bar(caught, total, width=18)} {colour}{caught:>3}/{total}{' ✔' if done else ''}{RESET}")
+        return rows + ["", f"{GREY}Completed generations: 1 in 10 shiny.{RESET}"]
+
+    def favourite_types(name):
+        try:
+            data = json.loads((Path.home() / f".local/share/poketerm/cache/api_data/{normalize_name(name)}.json").read_text())
+            return " / ".join(t.title() for t in data.get("types", []))
+        except (OSError, ValueError):
+            return ""
+
+    def section_favourites():
+        if not favourites:
+            return [f"{GREY}No favourites yet - press e to choose them.{RESET}"]
+        rows = [f"{GREY}{' ' * 8}{'POKEMON':<13}DEX   TYPE{RESET}"]
+        for i, dex in enumerate(favourites, 1):
+            name = get_pokemon_name(dex)
+            swatch = f"\033[38;5;{get_pokemon_color_code(name)}m▆▆{RESET}"
+            label = name.replace("-", " ").title()[:12]
+            rows.append(f"  {BOLD}{i}{RESET}  {swatch} {label:<12} {GREY}#{dex:03d}{RESET}  {favourite_types(name)}")
+        return rows + ["", f"{GREY}Press 1-{len(favourites)} to see one, normal and shiny.{RESET}"]
+
+    tabs = [("Profile", section_profile), ("Streaks", section_streaks),
+            ("Pokedex", section_completion), ("Favourites", section_favourites)]
+    tab = 0
     should_redraw = True
 
     while True:
         if should_redraw:
-            clear()
-            os.system("clear" if os.name == "posix" else "cls")
+            title, build = tabs[tab]
+            strip = "  ".join(f"{INVERT} {t} {RESET}" if i == tab else f"{GREY}{t}{RESET}"
+                              for i, (t, _) in enumerate(tabs))
+            # Every tab is drawn at the height of the tallest, so the Pokedex
+            # doesn't grow and shrink as you move between tabs.
+            body = build()
+            tallest = max(len(b()) for _, b in tabs)
+            lines = [f"{YELLOW}{BOLD}{'TRAINER PROFILE':^{W}}{RESET}", strip,
+                     f"{GREY}{'─' * W}{RESET}", ""] + body + [""] * (tallest - len(body))
+            # The green display: the trainer summary on the Profile tab only.
+            infos = {
+                "Profile": [f"{BOLD}{trainer['name'].upper()}{RESET}", f"Level {lvl}", f"{rank}", "",
+                            f"XP {current_xp}/{next_lvl_req}",
+                            xp_gauge(current_xp, next_lvl_req, 26), "",
+                            f"Streak: {streak_current} day{'s' if streak_current != 1 else ''}"],
+                "Streaks": [f"{BOLD}STREAKS{RESET}", "", "Catch at least one", "Pokemon a day to keep",
+                            "your streak going."],
+                "Pokedex": [f"{BOLD}POKEDEX{RESET}", "", "How much of each", "generation you've caught."],
+                "Favourites": [f"{BOLD}FAVOURITES{RESET}", "", "Your six favourite", "Pokemon. Press 1-6 to",
+                               "see one, normal and", "shiny."],
+            }
+            info = infos[title] + [""] * (max(len(v) for v in infos.values()) - len(infos[title]))
+            device.show(lines, width=W, info=info,
+                        keys=[("←→", "Tab"), ("1-6", "Fav"), ("e", "Edit"), ("b", "Back")],
+                        slots=(f"Lv {lvl}", title),
+                        lights=(True, streak_current > 0, True), status=trainer["name"],
+                        title="Trainer Profile")
 
-            print(f"{RED}┌" + "─" * (WIDTH + 2) + f"┐{RESET}")
-            print(line(f"{INVERT}  ✦ TRAINER PROFILE ✦  {RESET}"))
-            print(line())
-            print(line(f"Name:        {trainer['name']}"))
-            print(line(f"Region:      {trainer['region']}"))
-            print(line(f"Home Town:   {trainer['hometown']}"))
-            print(line(f"Started:     {trainer['created']}"))
-            print(line(f"Level:       {lvl}"))
-            print(line(f"Progress:    [{xp_bar_display}] {current_xp}/{next_lvl_req}"))
-            print(line(f"Lifetime XP: {lifetime_xp:,}"))
-            print(line(f"Rank:        {rank}"))
-            print(dashed_line())
-            print(line(f"{INVERT}  ✦ Collection Streaks ✦  {RESET}"))
-            print(line())
-            print(line(f"Daily Catch Count:    {daily_catch_count}"))
-            print(line(f"Current Catch Streak: {streak_current}"))
-            print(line(f"Longest Catch Streak: {streak_longest}"))
-            print(line(f"Last Catch Date:      {streak_last_date}"))
-            print(dashed_line())
-            print(line(f"{INVERT}  ✦ Pokedex Completion ✦  {RESET}"))
-            print(line())
-
-            for gen in sorted(gen_progress):
-                caught, total = gen_progress[gen]
-                status = "✔" if caught == total and total > 0 else ""
-                fill_color = GREEN if caught == total and total > 0 else YELLOW if caught > 0 else RED
-                progress = f"Gen {gen:<2} [{bar(caught, total)}] {fill_color} {caught}/{total} {status}{RESET}"
-                print(line(progress))
-
-            print(line())
-            print(line("Shiny chance for completed pokedex's: 1/10."))
-            print(dashed_line())
-            print(line(f"{INVERT}  ✦ Favourite Pokemon ✦  {RESET}"))
-            print(line())
-            for i, dex in enumerate(favourites, 1):
-                name = get_pokemon_name(dex)
-                bg_val = get_pokemon_color_code(name)
-                ansi = f"\033[48;5;{bg_val}m\033[38;5;16m"
-                print(line(f"{i}) {ansi} {name.title().center(15)} {RESET} (#{dex})"))
-
-            print(dashed_line())
-            print(line("[1-6] View Favourite   [E] Edit Profile   [B] Back"))
-            print(f"{RED}└" + "─" * (WIDTH + 2) + f"┘{RESET}")
-
-        key = readchar.readkey().lower()
+        key = device.readkey()
+        if key is None:
+            should_redraw = True              # window resized: redraw to fit
+            continue
+        if key in (readchar.key.LEFT, readchar.key.RIGHT):
+            tab = (tab + (1 if key == readchar.key.RIGHT else -1)) % len(tabs)
+            should_redraw = True
+            continue
+        key = key.lower()
 
         if key == "b":
             should_redraw = True
@@ -534,7 +645,7 @@ def render_trainer_profile(gen_progress):
             dex = favourites[idx]
             name = get_pokemon_name(dex)
             clear()
-            pokedex.draw_details(name, 1, 1)
+            pokedex.draw_details(name, 1, 1, showcase=True)
             clear()
             should_redraw = True
         else:
