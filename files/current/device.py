@@ -24,6 +24,7 @@ Colours use the 256-colour palette, which every terminal supports (including
 macOS Terminal, which can't show 24-bit colour chrome reliably).
 """
 import contextlib
+import os
 import re
 import shutil
 import sys
@@ -47,10 +48,17 @@ LIGHT_RED = 160
 LIGHT_YELLOW = 220
 LIGHT_GREEN = 76
 LIGHT_OFF = 95
+LIGHT_OFFS = (88, 94, 22)  # the three lights when they're off
 SLOT = 238        # small dark displays
 SLOT_FG = 151
 
 RIGHT_WIDTH = 38
+# Every page is drawn on a screen of the same size, so the Pokedex never
+# changes size as you move between pages: STANDARD_WIDTH wide, and as many
+# rows as the window gives the device, up to STANDARD_ROWS (see page_rows).
+STANDARD_WIDTH = 46
+STANDARD_ROWS = 30
+FOOTER = "\x00footer"     # in a page's lines: what follows sits at the bottom of the screen
 HINGE = 3
 MAX_KEYS = 12     # blue buttons on the right half: up to six rows of two
 SIDE = 3          # casing margin left/right of the bezel
@@ -201,10 +209,48 @@ def screen_rows(content_width, wanted, extra_plain=0):
     cols, rows = terminal_size()
     chrome = TOP_ROWS + BEZEL_ROWS + BOTTOM_ROWS
     for mode_rows in (rows - 1 - chrome, rows - 1 - SLIM_CHROME - 3):
-        n = min(wanted, mode_rows)
+        n = min(wanted, mode_rows, STANDARD_ROWS)
         if n >= 6 and layout(content_width, n, keys=[("x", "x")] * 7) != "plain":
             return n
     return max(3, min(wanted, rows - 1 - PLAIN_EXTRA - extra_plain))
+
+
+def full_rows(content_width, info=(), keys=()):
+    """Screen rows the full device (both halves) can give a page of this width
+    in this window, or 0 if the full device doesn't fit (too narrow, or the right
+    half's info and keys too tall)."""
+    cols, rows = terminal_size()
+    if content_width + 2 * (SIDE + FRAME) + HINGE + RIGHT_WIDTH > cols or right_height(list(info), list(keys)) > rows - 1:
+        return 0
+    return max(0, min(STANDARD_ROWS, rows - 1 - (TOP_ROWS + BEZEL_ROWS + BOTTOM_ROWS)))
+
+
+def page_rows(info=(), keys=()):
+    """The screen's height for every page right now: as many rows as the
+    window gives the full device, up to STANDARD_ROWS (or the slim device's
+    rows when the full one doesn't fit). Pages that list things use this to
+    fill the screen."""
+    full = full_rows(STANDARD_WIDTH, info, keys)
+    if full:
+        return full
+    cols, rows = terminal_size()
+    return max(3, min(STANDARD_ROWS, rows - 1 - SLIM_CHROME - _slim_key_rows(keys, STANDARD_WIDTH + 2 * FRAME - 4)))
+
+
+def _fill(lines, rows, middle):
+    """`lines` made `rows` tall: the spare rows go under the page (above its
+    FOOTER part, if it has one), or around it for a short message (`middle`)."""
+    if FOOTER in lines:
+        i = lines.index(FOOTER)
+        head, foot = lines[:i], lines[i + 1:]
+    else:
+        head, foot = lines, []
+    spare = rows - len(head) - len(foot)
+    if spare <= 0:
+        return head + foot
+    if middle and not foot:
+        return [""] * (spare // 2) + head + [""] * (spare - spare // 2)
+    return head + [""] * spare + foot
 
 
 def fit_rows(content_width, info=(), keys=()):
@@ -222,7 +268,7 @@ def fit_rows(content_width, info=(), keys=()):
         best = max(best, rows - 1 - SLIM_CHROME - _slim_key_rows(keys, slim_w - 4))
     width = min(content_width, max(10, cols - 4))
     plain = rows - 1 - 2 - 2 - len(_wrap_keys(list(keys), width))  # compact: borders, rule, status, keys
-    return max(best, plain, 3)
+    return max(min(STANDARD_ROWS, max(best, plain)), 3)
 
 
 # -- the terminal ---------------------------------------------------------------
@@ -282,6 +328,31 @@ def wait_for_key():
     while True:
         key = readkey()
         if key not in SCROLL_KEYS:
+            return key
+
+
+def flush_input():
+    """Forget keys pressed before now (a held key's repeats, a double press), so
+    they can't skip what comes next."""
+    try:
+        import termios
+        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except Exception:
+        pass
+
+
+def key_within(seconds):
+    """A key pressed within `seconds` (for "any key skips" waits), or None.
+    ↑ and ↓ don't count: the mouse wheel sends those."""
+    import time
+    import readchar
+    end = time.monotonic() + seconds
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            return None
+        key = readchar.readkey_timeout(left)
+        if key is None or key not in SCROLL_KEYS:
             return key
 
 
@@ -358,8 +429,53 @@ def wrap_lines(lines, width):
     return out
 
 
+# -- accessibility ------------------------------------------------------------
+# NO_COLOR (https://no-color.org): no colours at all - the plain layout, with
+# bold and highlighted rows kept so you can still see what's selected.
+# The colour-blind friendly palette (a setting): the greens that mean "good" and
+# the reds that mean "bad" become blue and orange (from the Okabe-Ito palette,
+# designed to stay distinct with the common kinds of colour blindness).
+# Pictures (sprites, Poke Balls) keep their own colours.
+from colours import recolour, strip_colour     # colour-blind palette and NO_COLOR (see colours.py)
+_palette_cache = [None, None]
+
+# The device's own colours, standard and colour-blind friendly. The colour-blind
+# set keeps the red casing and blue buttons (red against blue reads clearly) but
+# swaps the green displays and the red/yellow/green lights, which rely on telling
+# red from green, for blues, yellow and orange.
+CASING = {
+    False: {"GREEN": 107, "GREEN_DARK": 22, "GREEN_BTN": 71, "LIGHT_RED": 160, "LIGHT_YELLOW": 220,
+            "LIGHT_GREEN": 76, "LIGHT_OFFS": (88, 94, 22), "SLOT_FG": 151},
+    True: {"GREEN": 153, "GREEN_DARK": 18, "GREEN_BTN": 74, "LIGHT_RED": 208, "LIGHT_YELLOW": 220,
+           "LIGHT_GREEN": 39, "LIGHT_OFFS": (94, 94, 17), "SLOT_FG": 153},
+}
+
+
+def use_casing(cb):
+    globals().update(CASING[bool(cb)])
+
+
+def no_color():
+    return bool(os.environ.get("NO_COLOR"))
+
+
+def colourblind():
+    """The colour-blind friendly palette setting (re-read only when it changes)."""
+    try:
+        import settings
+        stamp = settings.FILE.stat().st_mtime
+    except (OSError, ImportError):
+        return False
+    if _palette_cache[0] != stamp:
+        try:
+            _palette_cache[:] = [stamp, bool(settings.load().get("colourblind"))]
+        except Exception:
+            _palette_cache[:] = [stamp, False]
+    return _palette_cache[1]
+
+
 def show(lines, width=None, info=None, keys=(), slots=("", ""), lights=(True, False, False),
-         status="", title="", wrap=True, info_on_screen=False):
+         status="", title="", wrap=True, info_on_screen=False, middle=False):
     """Draw one frame of the Pokedex.
 
     lines   - the screen's content (may contain colours)
@@ -374,22 +490,45 @@ def show(lines, width=None, info=None, keys=(), slots=("", ""), lights=(True, Fa
     info_on_screen - in the slim and compact layouts (no green display), add
               `info` under the page's own lines. Only for pages where it says
               something the screen doesn't (e.g. a Pokemon's stats).
+    middle  - a short message: in the middle of the screen, across and down
+              (every page is the same size; other pages start at the top).
     """
     global _last_size
     info = info or []
+    cb = not no_color() and colourblind()
+    use_casing(cb)                         # the device itself, as well as what's on its screens
+    if cb:
+        lines = [recolour(l) for l in lines]
+        info = [recolour(l) for l in info]
     # A page's stated width is fixed: wider lines are clipped, never allowed to
     # stretch the device (e.g. a Poke Ball flying off the edge of the screen).
-    width = width or max([visible_width(l) for l in lines] + [20])
-    height = len(lines)
-    mode = layout(width, height, right_height(info, keys), keys)
+    width = width or max([visible_width(l) for l in lines if l != FOOTER] + [20])
+    page_width = width
+    width = max(width, STANDARD_WIDTH)        # every page: the standard screen (or wider, if it must be)
+    rows_for_page = page_rows(info, keys)
+    height = max(rows_for_page, len(lines) - (FOOTER in lines))
+    mode = "plain" if no_color() else layout(width, height, right_height(info, keys), keys)
     cols, rows = terminal_size()
-    if mode == "plain" and cols >= MIN_SLIM_WIDTH + 2 * (1 + FRAME) and rows >= SLIM_CHROME + 6:
+    if mode == "plain" and not no_color() and cols >= MIN_SLIM_WIDTH + 2 * (1 + FRAME) and rows >= SLIM_CHROME + 6:
         # Too narrow or short for the page as designed: keep the Pokedex look
         # with the slim device, narrowing its screen (and wrapping text) to fit.
         width = min(width, available_width())
         mode = "slim"
+    if page_width < width:
+        # A narrower page sits in the middle of the screen
+        pad = " " * ((width - page_width) // 2)
+        lines = [pad + l if l and l != FOOTER else l for l in lines]
     if wrap:
         lines = wrap_lines(lines, width)      # text wider than the screen wraps, never gets cut off
+    if mode == "plain":
+        lines = [l for l in lines if l != FOOTER]
+    else:
+        # Every page is the same height: a short message in the middle of the
+        # screen, anything else from the top (its FOOTER part at the bottom)
+        if middle:
+            widest = max([visible_width(l) for l in lines if l != FOOTER] + [0])
+            lines = [" " * ((width - widest) // 2) + l if l else l for l in lines]
+        lines = _fill(lines, rows_for_page, middle)
     size = terminal_size()
     out = []
     if size != _last_size:
@@ -402,6 +541,8 @@ def show(lines, width=None, info=None, keys=(), slots=("", ""), lights=(True, Fa
         frame = _slim(lines, width, small_info, keys, slots, lights, status)
     else:
         frame = _device(lines, width, info, keys, slots, lights, status, mode)
+    if no_color():
+        frame = [strip_colour(l) for l in frame]
     # ESC[K after each row: clear anything left of a wider earlier frame.
     sys.stdout.write("".join(out) + "\x1b[H" + "\x1b[K\n".join(frame) + "\x1b[K\n\x1b[J")
     sys.stdout.flush()
@@ -535,7 +676,7 @@ def _slim(lines, width, info, keys, slots, lights, status):
     c.put(3, 1, "▀", fg=153, bg=BLUE)
     c.put(4, 1, " ", bg=BLUE)
     c.put(5, 1, "▌", fg=255, bg=CASE)
-    for i, (on, col, off) in enumerate(zip(lights, (LIGHT_RED, LIGHT_YELLOW, LIGHT_GREEN), (88, 94, 22))):
+    for i, (on, col, off) in enumerate(zip(lights, (LIGHT_RED, LIGHT_YELLOW, LIGHT_GREEN), LIGHT_OFFS)):
         c.put(8 + i * 3, 1, "■", fg=col if on else off, bg=CASE)
     label = "  ".join(x for x in slots if x)
     c.put(total_w - 2 - len(label[: total_w - 20]), 1, label[: total_w - 20], fg=255, bg=CASE, bold=True)
@@ -603,7 +744,7 @@ def _device(lines, width, info, keys, slots, lights, status, mode):
     c.put(6, 2, "▀", fg=153, bg=BLUE)                             # glint
     c.put(4, 4, "▝▀▀▀▀▘", fg=255, bg=CASE)
     # three lights: red, yellow, green (dim when off)
-    for i, (on, col, off) in enumerate(zip(lights, (LIGHT_RED, LIGHT_YELLOW, LIGHT_GREEN), (88, 94, 22))):
+    for i, (on, col, off) in enumerate(zip(lights, (LIGHT_RED, LIGHT_YELLOW, LIGHT_GREEN), LIGHT_OFFS)):
         c.put(13 + i * 4, 1, "██", fg=col if on else off, bg=CASE)
     # the seam under the lens, stepping up towards the hinge
     seam_y = TOP_ROWS - 1
@@ -744,11 +885,22 @@ class _Resized(Exception):
     pass
 
 
-def readkey():
+TICK = "tick"       # readkey(timeout=...): no key in that time
+
+
+def readkey(timeout=None):
     """readchar.readkey(), but returns None as soon as the window is resized,
-    so a page can redraw itself to fit straight away."""
+    so a page can redraw itself to fit straight away. With a timeout, returns
+    TICK if no key is pressed in that many seconds (a page that keeps itself
+    up to date checks for changes then)."""
     import signal
     import readchar
+
+    def read():
+        if timeout is None:
+            return readchar.readkey()
+        key = readchar.readkey_timeout(timeout)
+        return TICK if key is None else key
 
     def resized(signum, frame):
         raise _Resized()
@@ -756,9 +908,9 @@ def readkey():
     try:
         old = signal.signal(signal.SIGWINCH, resized)
     except (ValueError, OSError):           # not the main thread: just read
-        return readchar.readkey()
+        return read()
     try:
-        return readchar.readkey()
+        return read()
     except _Resized:
         return None
     finally:

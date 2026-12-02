@@ -377,9 +377,10 @@ class Discovery:
                 pass                     # already joined, or that network can't multicast
 
     def _beacon(self, reply=False):
+        # "battle": this poketerm can battle (1.1 on). Older ones ignore what they don't know.
         return json.dumps({"app": "poketerm-trade", "v": proto.PROTOCOL_VERSION, "name": self.name,
                            "fp": self.identity.fingerprint, "port": self.port, "ts": int(time.time()),
-                           "reply": reply}, separators=(",", ":")).encode()
+                           "reply": reply, "battle": 1}, separators=(",", ":")).encode()
 
     def _send(self, data, target, errors):
         try:
@@ -431,7 +432,7 @@ class Discovery:
                 if len(self.peers) >= 64 and b["fp"] not in self.peers:
                     continue
                 self.peers[b["fp"]] = {"name": proto.clean_name(b.get("name")), "host": host,
-                                       "port": b["port"], "seen": time.monotonic(), "fp": b["fp"]}
+                                       "port": b["port"], "seen": time.monotonic(), "fp": b["fp"], "battles": b.get("battle") == 1}
                 # Answer directly (rate-limited), so they find us even if our
                 # broadcasts don't reach them.
                 due = b.get("reply") is not True and time.monotonic() - self._replied.get(host, 0) > 2

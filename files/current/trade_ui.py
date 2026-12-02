@@ -27,7 +27,7 @@ BOLD = "\033[1m"
 RESET = "\033[0m"
 INVERT = "\033[7m"
 
-WIDTH = 50                  # the trade screen's width on the device
+WIDTH = 46                  # the trade screen's width on the device (the standard screen)
 STATUS_SECONDS = 15         # how long a message under the screen stays
 PAGE_SIZE = 10
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -178,9 +178,10 @@ def _drop_columns(line, n):
     return "".join(out)
 
 
+BALL_RED = "\033[38;5;197m"        # a picture: keeps its red in the colour-blind palette too
 BALL = [
-    (RED, "  ▄█████▄  "),
-    (RED, " █████████ "),
+    (BALL_RED, "  ▄█████▄  "),
+    (BALL_RED, " █████████ "),
     (GREY, " ━━━━" + WHITE + "◉" + GREY + "━━━━ "),
     (WHITE, " █████████ "),
     (WHITE, "  ▀█████▀  "),
@@ -194,7 +195,7 @@ class Animation:
     def __init__(self, pokemon, peer_name, heading, size=None):
         import device
         self.device = device
-        self.sprite = get_sprite(pokemon) or ["", f"{GREY}(no sprite){RESET}"]
+        self.sprite = screen_sprite(pokemon) or ["", f"{GREY}(no sprite){RESET}"]
         self.sw = max(visible(l) for l in self.sprite)
         self.sh = len(self.sprite)
         # Both animations of a trade share one size, so the device never
@@ -229,7 +230,8 @@ class Animation:
                          info=[f"{BOLD}TRADING{RESET}", "", f"With {self.peer}", "",
                                store.display(self.pokemon)],
                          keys=[("any", "Skip")], slots=("Trading", self.peer[:12]),
-                         lights=(True, True, True), status="Trading...", title="Trade")
+                         lights=(True, True, True), status="Trading...", title="Trade",
+                         middle=True)        # every frame the same size, in the middle of the screen
 
     def pause(self, seconds):
         """Wait, or skip the rest if a key is pressed - not ↑ or ↓, which the
@@ -246,12 +248,25 @@ class Animation:
                 self.skip = True
 
 
+def screen_sprite(pokemon):
+    """A Pokemon's sprite for the trade screens: drawn a little smaller if it's
+    too big for the standard screen (Kyogre, Steelix...)."""
+    import device
+    sprite = get_sprite(pokemon)
+    if not sprite:
+        return sprite
+    tallest = max(BALL_H, device.page_rows([], [("any", "Skip")]) - 5)
+    if max(visible(l) for l in sprite) > WIDTH - 4 or len(sprite) > tallest:
+        import battle_sprites
+        sprite = battle_sprites.fit(sprite, WIDTH - 4, tallest)
+    return sprite
+
+
 def animation_size(pokemons):
     """(width, height) of a screen that fits every one of these Pokemon."""
-    sprites = [get_sprite(p) or [""] for p in pokemons]
-    w = max(visible(l) for sp in sprites for l in sp) if sprites else 0
+    sprites = [screen_sprite(p) or [""] for p in pokemons]
     h = max(len(sp) for sp in sprites) if sprites else 0
-    return max(WIDTH, w + 4), max(h + 5, BALL_H + 7)
+    return WIDTH, max(h + 5, BALL_H + 7)
 
 
 def animate_send(pokemon, peer_name, size=None):
@@ -304,7 +319,8 @@ def animate_receive(pokemon, peer_name, size=None):
 # The trade page
 # ---------------------------------------------------------------------------
 class TradePage:
-    def __init__(self):
+    def __init__(self, mode="trade"):
+        self.mode = mode                     # "trade", or "battle" (the same page for finding battles)
         self.identity = None
         self.listener = None
         self.discovery = None
@@ -502,6 +518,17 @@ class TradePage:
                 pass
         while not self.incoming.empty():
             channel, hello, validator = self.incoming.get_nowait()
+            if hello.get("purpose") == "battle":
+                if self.session:
+                    try:
+                        channel.send(proto.message("bye", reason=f"{self.trainer['name'][:20]} is busy with a trade."))
+                    except OSError:
+                        pass
+                    channel.close()
+                    continue
+                self.play_battle(channel, "b", hello=hello, validator=validator)
+                changed = True
+                continue
             try:
                 self.refresh_items()
             except store.TradeError:
@@ -538,6 +565,42 @@ class TradePage:
                     return True
         return changed
 
+    def play_battle(self, channel, role, hello=None, validator=None):
+        """Run a battle over this connection (it takes over the screen until it ends)."""
+        import battle_net
+        import battle_ui
+        size = None
+        if role == "a":
+            size = battle_ui.choose_size()
+            if not size:
+                channel.close(linger=0)
+                self.view = "trainers"
+                return
+        session = battle_net.BattleSession(channel, self.identity, self.trainer["name"], role,
+                                           size=size, first_hello=hello, validator=validator)
+        try:
+            try:
+                session.handshake()
+            except (proto.ProtocolError, OSError, EOFError, ConnectionError) as e:
+                # An older poketerm (before 1.1) can't battle: it hangs up on the invite.
+                # (Different battle rules between two newer ones say so themselves.)
+                session.close()
+                why = str(e) if "different versions" in str(e) else (
+                    "If the other trainer has an older poketerm, they need 1.1 or newer to battle (poketerm --update).")
+                self.flash(f"The battle couldn't start. {why}", RED)
+                self.view = "trainers"
+                device.clear()
+                return
+            battle_net.run(session)
+        except proto.ProtocolError as e:
+            session.close()
+            self.flash(f"Battle stopped: {e}", RED)
+        except (OSError, EOFError, ConnectionError):
+            session.close()
+            self.flash("The connection to the other trainer dropped.", RED)
+        self.view = "trainers"
+        device.clear()
+
     def finish_trade(self, result):
         try:
             import settings
@@ -550,6 +613,17 @@ class TradePage:
         self.session = None
         self.picking = None
         self.view = "trainers"
+        # Trade evolutions, as in the games: Kadabra, Machoke, Haunter, Onix
+        # holding a Metal Coat, Karrablast traded for a Shelmet...
+        try:
+            import collection
+            import evolution
+            arrived = collection.received_in(result.get("trade_id", ""))
+            into = arrived and evolution.trade_target(arrived, traded_for=(result.get("gave") or {}).get("name"))
+            if into:
+                evolution.run(arrived, into)
+        except Exception as e:
+            debug(f"trade evolution: {e!r}")      # never spoil a finished trade
         device.clear()
         self.refresh_items()
         message = f"Trade complete! You got {store.display(result['got'])} from {result['peer']}."
@@ -620,8 +694,12 @@ class TradePage:
             self.view, self.address = "address", ""
             self.clear_status()
             return
-        if key == readchar.key.ENTER and peers and self.can_trade():
+        if key == readchar.key.ENTER and peers and (self.mode == "battle" or self.can_trade()):
             peer = peers[min(self.peer_cursor, len(peers) - 1)]
+            if self.mode == "battle" and not peer.get("battles"):
+                self.flash(f"{peer['name']} needs poketerm 1.1 or newer to battle (trading with them still works). "
+                           f"They can update with: poketerm --update", YELLOW)
+                return
             self.start_trade(peer["host"], peer["port"], peer["fp"], peer["name"])
             return
         self.peer_cursor = self.move(key, self.peer_cursor, len(peers))
@@ -636,7 +714,7 @@ class TradePage:
             if not m or not 0 < int(m.group(2)) < 65536:
                 self.flash("Type the address shown on the other trainer's screen, e.g. 192.168.1.20:51234", RED)
                 return
-            if self.can_trade():
+            if self.mode == "battle" or self.can_trade():
                 self.start_trade(m.group(1), int(m.group(2)), None, m.group(1))
         elif len(key) == 1 and (key.isalnum() or key in ".:-") and len(self.address) < 40:
             self.address += key
@@ -680,6 +758,9 @@ class TradePage:
             if not isinstance(result, lan.Channel):
                 self.view = "trainers"
                 self.flash(self.connect_problem(attempt["label"], result), RED)
+                continue
+            if self.mode == "battle":
+                self.play_battle(result, "a")
                 continue
             self.session = proto.TradeSession(result, self.identity, self.trainer["name"], "a")
             self.cursor = 0
@@ -837,19 +918,36 @@ class TradePage:
                 info += ["  " + theirs_line.split(" · ")[0]] if theirs_line else []
             return info, ("Trading", snap["peer_name"][:12]), (True, True, bool(snap["peer_sig"])), "Trading..."
         nearby = len(self.discovery.nearby()) if self.discovery else 0
+        if self.mode == "battle":                  # finding a battle: no limit, so your record instead
+            import battle_record
+            r = battle_record.record()
+            info = [f"{BOLD}POKEMON BATTLES{RESET}", "", proto.clean_name(self.trainer["name"]),
+                    f"Level {self.trainer['level']}", "", f"Won vs trainers: {r['wins']}",
+                    f"Lost vs trainers: {r['losses']}", "", f"Trainers nearby: {nearby}"]
+            return info, ("Battle", f"{r['wins']}-{r['losses']}"), (True, nearby > 0, True), "Battle"
         info = [f"{BOLD}POKEMON TRADING{RESET}", "", proto.clean_name(self.trainer["name"]),
                 f"Level {self.trainer['level']}", "", f"Trades left: {left}/{store.DAILY_LIMIT}",
                 f"Trainers nearby: {nearby}", f"Pokemon to trade: {sum(i['count'] for i in self.items)}"]
         return info, ("Trade", f"{left}/{store.DAILY_LIMIT} left"), (True, nearby > 0, left > 0), "Trade"
 
     def header(self, s):
-        s.center(f"{YELLOW}{BOLD}POKEMON TRADING{RESET}")
+        s.center(f"{YELLOW}{BOLD}{'POKEMON BATTLES' if self.mode == 'battle' else 'POKEMON TRADING'}{RESET}")
         s.sep()
-        left = self.journal_info()[0]
-        colour = GREEN if left else RED
-        s.row(f"{YELLOW}Trainer:{RESET} {proto.clean_name(self.trainer['name'])}   "
-              f"{YELLOW}Level:{RESET} {self.trainer['level']}   "
-              f"{YELLOW}Trades left today:{RESET} {colour}{left}/{store.DAILY_LIMIT}{RESET}")
+        who = (f"{YELLOW}Trainer:{RESET} {proto.clean_name(self.trainer['name'])}   "
+               f"{YELLOW}Level:{RESET} {self.trainer['level']}")
+        if self.mode == "battle":                  # battles have no daily limit (only trades do): your record
+            import battle_record
+            r = battle_record.record()
+            trades = f"{YELLOW}Record vs trainers:{RESET} {GREEN}{r['wins']} won{RESET} · {r['losses']} lost"
+        else:
+            left = self.journal_info()[0]
+            colour = GREEN if left else RED
+            trades = f"{YELLOW}Trades left today:{RESET} {colour}{left}/{store.DAILY_LIMIT}{RESET}"
+        if visible(who) + 3 + visible(trades) <= WIDTH:
+            s.row(f"{who}   {trades}")
+        else:                                       # a long name: two lines, never cut off
+            s.row(who)
+            s.row(trades)
         s.sep()
 
     def pokemon_rows(self, s, highlight=True):
@@ -877,6 +975,7 @@ class TradePage:
         pages = max(1, (len(self.items) + PAGE_SIZE - 1) // PAGE_SIZE)
         page = f"Page {self.cursor // PAGE_SIZE + 1}/{pages}"
         hidden = "♥ favourites & traded Pokemon hidden" if self.kept else ""   # they can't be traded
+        s.lines.append(device.FOOTER)                 # the page line (and any message) at the bottom
         s.row(f"{GREY}{page}{' ' * max(1, WIDTH - len(page) - len(hidden))}{hidden}{RESET}")
 
     def footer(self, s, keys):
@@ -919,7 +1018,7 @@ class TradePage:
                    f"automatically when you're both on this page.", YELLOW)
 
     def draw_trainers(self, s):
-        s.row(f"{YELLOW}Trainers nearby with their trade page open:{RESET}")
+        s.row(f"{YELLOW}Trainers nearby (trade or battle page open):{RESET}")
         peers = self.discovery.nearby()
         self.peer_cursor = max(0, min(self.peer_cursor, len(peers) - 1))
         if not peers:
@@ -929,6 +1028,8 @@ class TradePage:
             tag = f"{GREEN}(traded before){RESET}" if known else (
                 f"{RED}(not the {p['name']} you traded with before!){RESET}"
                 if store.name_conflict(p["name"], p["fp"]) else "")
+            if self.mode == "battle" and not p.get("battles"):
+                tag = f"{GREY}(needs 1.1 to battle){RESET}"     # an older poketerm (before 1.1): trades only
             line = f"{p['name']:<16} {tag}"
             s.row(f"{INVERT}> {line}{RESET}" if i == self.peer_cursor else f"  {line}")
         for _ in range(max(0, 4 - max(len(peers), 2))):
@@ -937,9 +1038,10 @@ class TradePage:
         s.row(f"{GREY}Not listed? Press c to type an address.{RESET}")
         s.row(f"{GREY}Your address: {self.address_text}{RESET}")
         self.pending_line(s)
-        if not self.items:
+        if not self.items and self.mode != "battle":
             s.wrap(self.nothing_to_trade(), YELLOW if self.kept else RED)
-        self.footer(s, [("⏎", "Invite"), ("↑↓", "Move"), ("c", "Address"), ("q", "Back")])
+        self.footer(s, [("⏎", "Battle!" if self.mode == "battle" else "Invite"), ("↑↓", "Move"),
+                        ("c", "Address"), ("q", "Back")])
 
     def discovery_help(self, s):
         """Why nobody's listed yet, and what to do about it."""
@@ -956,7 +1058,7 @@ class TradePage:
             return
         nets = ", ".join(f"{n} {a}" for n, a, _ in d.interfaces[:2]) or "no network found"
         s.wrap(f"Looking for trainers on your network ({nets})...", GREY)
-        s.row(f"{GREY}Ask them to open their Pokedex and press t.{RESET}")
+        s.wrap(f"Ask them to open their Pokedex and press {'b, then 1' if self.mode == 'battle' else 't'}.", GREY)
         if time.monotonic() - d.started > 10:
             s.wrap("Still nobody? Check you're on the same Wi-Fi. Guest and office networks often hide "
                    "devices from each other; press c to type their address instead. On a Mac, both of "
@@ -1060,8 +1162,8 @@ class TradePage:
                 break
 
 
-def open_trade_page():
-    page = TradePage()
+def open_trade_page(mode="trade"):
+    page = TradePage(mode)
     try:
         page.run()
     except KeyboardInterrupt:

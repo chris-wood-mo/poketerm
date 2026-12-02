@@ -255,6 +255,63 @@ def trade_achievements(trades, daily_limit=5):
     return earned
 
 
+# -----------------------
+# Battle achievements
+# -----------------------
+# (name, event) for every battle achievement, in display order. The last four
+# are hidden in the README.
+BATTLE_ACHIEVEMENTS = [
+    ("Battle Ready", "Won your first battle against a trainer"),
+    ("Sparring Partner", "Won 10 practice battles"),
+    ("Battle Hardened", "Won 10 battles against trainers"),
+    ("Battle Master", "Won 50 battles against trainers"),
+    ("Full Squad", "Won a 6 against 6 battle"),
+    ("Rising Star", "Raised a Pokemon to level 50"),
+    ("Not a Scratch", "Won a battle without any of your Pokemon fainting"),
+    ("Against the Odds", "Beat a team 10 or more levels higher than yours"),
+    ("By a Thread", "Won with your last Pokemon on under 10% HP"),
+    ("Peak Performance", "Raised a Pokemon to level 100"),
+]
+
+
+def battle_achievements(battles, top_level=1):
+    """The battle achievements earned, as a set of names. `battles`: the battle
+    history (battle_record.history()); `top_level`: your highest Pokemon's level."""
+    earned = set()
+    wins = [b for b in battles if b.get("won")]
+    trainer_wins = [b for b in wins if b.get("kind") == "trainer"]
+    practice_wins = [b for b in wins if b.get("kind") == "practice"]
+    for needed, name in ((1, "Battle Ready"), (10, "Battle Hardened"), (50, "Battle Master")):
+        if len(trainer_wins) >= needed:
+            earned.add(name)
+    if len(practice_wins) >= 10:
+        earned.add("Sparring Partner")
+    if any(b.get("size") == 6 and b.get("their_size", 6) == 6 for b in wins):      # 6 against 6
+        earned.add("Full Squad")
+    if any(b.get("flawless") for b in wins):
+        earned.add("Not a Scratch")
+    if any(b.get("underdog") for b in wins):
+        earned.add("Against the Odds")
+    if any(b.get("clutch") for b in wins):
+        earned.add("By a Thread")
+    if top_level >= 50:
+        earned.add("Rising Star")
+    if top_level >= 100:
+        earned.add("Peak Performance")
+    return earned
+
+
+def _battles():
+    """Battle history and highest Pokemon level ([] and 1 if this trainer never battled)."""
+    if not (Path.home() / ".local/share/poketerm/battles.log").exists():
+        return [], 1
+    try:
+        import battle_record
+        return battle_record.history(), battle_record.highest_level()
+    except Exception:
+        return [], 1
+
+
 def _completed_trades():
     """Completed trades from the trade history ([] if this trainer never traded).
     Only loads the trading code when there's a history, so catching stays fast."""
@@ -624,6 +681,16 @@ def _apply_pokedex_achievements(trainer):
             all_achievements = False
 
     # -----------------
+    # Battles
+    # -----------------
+    earned = battle_achievements(*_battles())
+    for name, event in BATTLE_ACHIEVEMENTS:
+        if name in earned:
+            unlock(trainer, name, event, "battle")
+        elif name not in {a["name"] for a in trainer.get("hall_of_fame", [])}:
+            all_achievements = False
+
+    # -----------------
     # Hall of Fame Induction
     # -----------------
     if all_achievements:
@@ -663,7 +730,7 @@ def display_hall_of_fame():
     check_pokedex_achievements()
     trainer = load_trainer()
     hall = trainer.get("hall_of_fame", [])
-    W = 50
+    W = device.STANDARD_WIDTH
     GREY, BOLD = "\033[38;5;245m", "\033[1m"
 
     categories = {
@@ -672,6 +739,7 @@ def display_hall_of_fame():
         "rank": {"name": "Level Milestones", "emoji": "🎓", "color": GREEN},
         "special": {"name": "Special Collections", "emoji": "🔹", "color": CYAN},
         "trade": {"name": "Trading Achievements", "emoji": "🤝", "color": ORANGE},
+        "battle": {"name": "Battle Achievements", "emoji": "🥊", "color": RED},
     }
     earned = [a for a in hall if "Hall of Fame" not in a["name"]]
 
@@ -691,19 +759,20 @@ def display_hall_of_fame():
         rows = ["", f"{RED}{'No achievements yet.':^{W}}{RESET}", "",
                 f"{'Catch some Pokemon to earn some!':^{W}}"]
 
-    info = [f"{BOLD}HALL OF FAME{RESET}", "", f"{len(earned)} achievements", ""] + counts
-    header = [f"{YELLOW}{BOLD}{'🌟 HALL OF FAME 🌟':^{W - 2}}{RESET}", f"{GREY}{'─' * W}{RESET}"]
+    info = [f"{BOLD}AWARDS{RESET}", "", f"{len(earned)} achievements", ""] + counts
+    header = [f"{YELLOW}{BOLD}{'🌟 AWARDS 🌟':^{W - 2}}{RESET}", f"{GREY}{'─' * W}{RESET}"]
+    rows = device.wrap_lines(rows, W)          # long lines wrapped first, so scrolling counts real rows
     top = 0
     while True:
-        visible = max(4, device.screen_rows(W, len(rows) + len(header)) - len(header))
+        visible = max(4, device.page_rows(info, [("↑↓", "Scroll"), ("b", "Back")]) - len(header))
         top = max(0, min(top, len(rows) - visible))
         shown = rows[top: top + visible]
         more = f"{GREY}↓ more{RESET}" if top + visible < len(rows) else ""
         device.show(header + shown, width=W, info=info,
                     keys=[("↑↓", "Scroll"), ("b", "Back")],
                     slots=(f"{len(earned)} earned", more and "↓ more"),
-                    lights=(True, bool(earned), bool(earned)), status="Hall of Fame",
-                    title="Hall of Fame")
+                    lights=(True, bool(earned), bool(earned)), status="Awards",
+                    title="Awards")
         key = device.readkey()
         if key is None:
             continue                          # window resized: redraw to fit

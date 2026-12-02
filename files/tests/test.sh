@@ -3,11 +3,11 @@
 # install, ~/.zshrc and progress are never touched) and checks catching, XP,
 # sprite sizes, settings and updates.
 #
-#   ./test.sh          run everything
-#   ./test.sh -v       also print each poketerm run's output on failure
+#   files/tests/test.sh          run everything
+#   files/tests/test.sh -v       also print each poketerm run's output on failure
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"     # this file is in files/tests
 VERBOSE=false
 [[ "${1:-}" == "-v" ]] && VERBOSE=true
 
@@ -47,14 +47,14 @@ section() { echo ""; echo "$1"; }
 # Run poketerm in the sandbox like a new terminal would. Extra env via "VAR=value" args.
 poketerm_run() {
     env -i HOME="$T_HOME" USER=tester PATH="$T_HOME/.local/bin:$PATH" TERM=xterm-256color \
-        LANG="${LANG:-en_US.UTF-8}" POKETERM_NO_UPDATE_CHECK=1 "$@" \
+        LANG="${LANG:-en_US.UTF-8}" POKETERM_NO_UPDATE_CHECK=1 POKETERM_OFFLINE=1 "$@" \
         zsh "$APP/poketerm" > "$LAST_OUT" 2>&1 < /dev/null
 }
 poketerm_cmd() { # poketerm_cmd [VAR=value...] -- args...
     local -a envs=()
     while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
     shift
-    env -i HOME="$T_HOME" USER=tester PATH="$T_HOME/.local/bin:$PATH" POKETERM_NO_UPDATE_CHECK=1 \
+    env -i HOME="$T_HOME" USER=tester PATH="$T_HOME/.local/bin:$PATH" POKETERM_NO_UPDATE_CHECK=1 POKETERM_OFFLINE=1 \
         ${envs[@]+"${envs[@]}"} zsh "$APP/poketerm" "$@" > "$LAST_OUT" 2>&1 < /dev/null
 }
 installer() {
@@ -302,8 +302,8 @@ trade_results() {
 }
 # (process substitution, not a pipe, so pass/fail counts reach the summary)
 unit_python="$RUNTIME/bin/python3"; [[ -x "$unit_python" ]] || unit_python=python3
-trade_results < <("$unit_python" -s "$REPO_ROOT/test_trade.py" unit 2>&1)
-trade_results < <(python3 "$REPO_ROOT/test_trade.py" "$SANDBOX/trading" 2>&1)
+trade_results < <("$unit_python" -s "$REPO_ROOT/files/tests/test_trade.py" unit 2>&1)
+trade_results < <(python3 "$REPO_ROOT/files/tests/test_trade.py" "$SANDBOX/trading" 2>&1)
 
 # -----------------------------------------------------------------------------
 section "Generations"
@@ -349,6 +349,14 @@ export POKETERM_PASSPHRASE="test passphrase 1"
 PYTHONPATH="$APP" HOME="$T_HOME" "$unit_python" -s -c 'import trade_store; trade_store.load_identity()' 2>/dev/null
 printf 'animations=off\n' > "$APP/settings.conf"
 x_dir="$SANDBOX/moving"; mkdir -p "$x_dir"; x_file="$x_dir/me.poketerm"
+# 1.1 progress to carry over too (put back as it was after this section: badges change catch levels)
+x_keep="$SANDBOX/moving-keep"; mkdir -p "$x_keep"
+for f in battles.log elite.json hall_of_fame.json bag.json daily.json; do [[ -f "$APP/$f" ]] && cp -p "$APP/$f" "$x_keep/"; done
+for g in 0 1 2; do printf '{"date": "2026-11-30", "kind": "gym", "gym": %d, "won": true, "opponent": "Leader", "size": 3, "xp": 200}\n' $g; done > "$APP/battles.log"
+printf '{"progress": 1, "titles": 0, "run": 1}' > "$APP/elite.json"
+printf '[{"date": "2026-11-30", "trainer": "tester", "team": [{"name": "pikachu", "level": 50}]}]' > "$APP/hall_of_fame.json"
+printf '{"potion": 3, "fire-stone": 1, "candy": 4}' > "$APP/bag.json"
+printf '{"claimed": {}}' > "$APP/daily.json"
 poketerm_cmd POKETERM_PASSPHRASE="$POKETERM_PASSPHRASE" -- --export "$x_file"
 eq    "export succeeds" "$?" "0"
 check "...the file is private to you (0600)" bash -c '[[ "$(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1")" == 600 ]]' _ "$x_file"
@@ -361,7 +369,7 @@ HOME="$n_home" POKETERM_REAL_HOME="$n_home" POKETERM_ZSHRC="$n_home/.zshrc" bash
 N_APP="$n_home/.local/share/poketerm"
 n_run() {  # n_run [VAR=value...] [-- poketerm args...]: poketerm on the "new computer"
     local -a envs=(); while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done; [[ $# -gt 0 ]] && shift
-    env -i HOME="$n_home" USER=tester2 PATH="$n_home/.local/bin:$PATH" POKETERM_NO_UPDATE_CHECK=1 ${envs[@]+"${envs[@]}"} \
+    env -i HOME="$n_home" USER=tester2 PATH="$n_home/.local/bin:$PATH" POKETERM_NO_UPDATE_CHECK=1 POKETERM_OFFLINE=1 ${envs[@]+"${envs[@]}"} \
         zsh "$N_APP/poketerm" "$@" > "$LAST_OUT" 2>&1 < /dev/null
 }
 n_run; n_run      # it has progress of its own
@@ -374,9 +382,11 @@ check "without a terminal to confirm in (and no --yes), it asks rather than repl
     bash -c 'grep -q "confirm" "$1" && [[ "$(cat "$2")" == "$3" ]]' _ "$LAST_OUT" "$N_APP/pokedex.txt" "$n_before"
 n_run POKETERM_PASSPHRASE="$POKETERM_PASSPHRASE" -- --import "$x_file" --yes
 eq    "import succeeds" "$?" "0"
-for f in pokedex.txt trainer.json settings.conf trade/identity.key trade/identity.crt; do
+for f in pokedex.txt trainer.json settings.conf trade/identity.key trade/identity.crt \
+         battles.log elite.json hall_of_fame.json bag.json daily.json; do
     check "...$f arrives exactly" same_file "$APP/$f" "$N_APP/$f"
 done
+check "...and the import said what it brought, badges included" grep -q "3 badges" "$LAST_OUT"
 # Every story arrives unchanged. (Import then brings the stories in line with the
 # Pokedex, which may add lines at the end if they'd drifted - as they have here,
 # after the Pokedex was edited by hand earlier in these tests.)
@@ -390,6 +400,10 @@ check "...and poketerm carries on catching there (Pokedex trusted, not 'changed 
     bash -c '[[ "$(cat "$1")" != "$2" ]] && ! grep -qi "outside" "$3"' _ "$N_APP/pokedex.txt" "$n_dex" "$LAST_OUT"
 unset POKETERM_PASSPHRASE
 chmod -R u+w "$n_home" "$x_dir" 2>/dev/null; rm -rf -- "$n_home" "$x_dir"; rm -f "$APP/settings.conf"
+for f in battles.log elite.json hall_of_fame.json bag.json daily.json; do
+    rm -f "$APP/$f"; [[ -f "$x_keep/$f" ]] && cp -p "$x_keep/$f" "$APP/$f"
+done
+rm -rf -- "$x_keep"
 
 # -----------------------------------------------------------------------------
 section "Updating keeps progress and settings"

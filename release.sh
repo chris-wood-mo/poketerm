@@ -80,13 +80,13 @@ for f in files/current/*.py; do
 done
 pass "Syntax checks passed"
 
-# Full end-to-end test suite in a throwaway HOME (see test.sh).
+# Full end-to-end test suite in a throwaway HOME (see files/tests/test.sh).
 echo "Running tests..."
-if test_output="$(bash "$REPO_ROOT/test.sh" 2>&1)"; then
+if test_output="$(bash "$REPO_ROOT/files/tests/test.sh" 2>&1)"; then
     pass "Test suite: $(printf '%s\n' "$test_output" | tail -n 1)"
 else
     printf '%s\n' "$test_output" | grep -E "✖|^      " >&2
-    fail "Test suite failed - fix the failures above (./test.sh -v shows details)"
+    fail "Test suite failed - fix the failures above (files/tests/test.sh -v shows details)"
 fi
 
 [[ -z "$notes_file" || -f "$notes_file" ]] || fail "Notes file $notes_file not found"
