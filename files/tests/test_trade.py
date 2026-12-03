@@ -587,6 +587,11 @@ print("{}")""")
         self.check("full screen: every page (and the trade page) leaves nothing in the scroll history, quitting "
                    "gives the terminal back, and the mouse wheel neither closes pages nor shows ^[[A", f.get("ok"), f)
 
+        # 10b5. Switching generations from the list
+        f = gen_switch_actions(self)
+        self.check("Pokedex: 1-8 switch to that generation's Pokedex, and each remembers your place",
+                   f.get("ok"), f)
+
         # 10c. Search in the real Pokedex
         self.set_pokedex("ash", ash0)
         f = search_actions(self)
@@ -1062,6 +1067,35 @@ def scroll_actions(runner):
     found["ok"] = (found.get("entry_stays") and found.get("not_caught_stays") and found.get("pages")
                    and found.get("no_echo")
                    and found.get("exit") == 0 and found.get("history") == [])
+    return found
+
+
+def gen_switch_actions(runner):
+    """1-8 switch to that generation's Pokedex, and each generation remembers
+    where you were in it."""
+    found = {}
+    A = Term("Ash", runner.homes["ash"])
+    try:
+        A.wait(r"GENERATION 1 POKEDEX")
+        A.send("\x1b[B\x1b[B"); A.pump(0.4)                      # down to Venusaur
+        A.mark(); A.send("2"); A.wait(r"GENERATION 2 POKEDEX")
+        found["next"] = "Gen 2" in A.text()
+        A.mark(); A.send("8"); A.wait(r"GENERATION 8 POKEDEX")
+        A.mark(); A.send("g"); A.pump(0.8)                       # not a key any more: nothing happens
+        found["no_g"] = "GENERATION 8 POKEDEX" in A.text()
+        A.mark(); A.send("1"); A.wait(r"GENERATION 1 POKEDEX")
+        A.pump(0.4)
+        found["remembered"] = "No. 003" in A.text()                  # still on Venusaur
+        A.mark(); A.send("5"); A.wait(r"GENERATION 5 POKEDEX")
+        found["direct"] = True
+        A.send("q")
+        A.pump(1.0)
+    except (TimeoutError, OSError) as e:
+        found["error"] = str(e); found["screen"] = A.text()[-1500:]
+    finally:
+        if A in Term.ALL:
+            A.close()
+    found["ok"] = found.get("next") and found.get("no_g") and found.get("remembered") and found.get("direct")
     return found
 
 
@@ -1745,8 +1779,157 @@ def unit_tests():
                       _drawn_size(_l43[:26], width=46, info=_k43["info"], keys=_k43["keys"]),
                       _drawn_size(["line"] * 10 + [_dev.FOOTER, "at the bottom"], width=46, keys=[("↑↓", "Move")] * 6)}
             check(f"Pokedex: every page is drawn the same size in a {_size[0]}x{_size[1]} window", len(_sizes) == 1)
+        # Most terminals open at about 80x24 (macOS Terminal, Alacritty, GNOME Terminal, Konsole), too
+        # short for the full device: the slim device puts its keys beside the screen and gives the
+        # screen the window's height, so the list still shows plenty of Pokemon.
+        _list_keys = [("↑↓", "Move"), ("←→", "Page"), ("⏎", "Entry"), ("/", "Search"), ("s", "Settings"),
+                      ("p", "Trainer"), ("h", "History"), ("a", "Awards"), ("t", "Trade"), ("b", "Battle"), ("q", "Quit")]
+        _small = {}
+        for _size in ((80, 24), (100, 30), (60, 40)):
+            _dev.terminal_size = lambda _s=_size: _s
+            _rows = _dev.page_rows([], _list_keys)
+            _n, _w = _drawn_size(["row"] * _rows, width=46, keys=_list_keys)
+            buf = io.StringIO()
+            with _ctx2.redirect_stdout(buf):
+                _dev.show(["row"] * _rows, width=46, keys=_list_keys)
+            _text = _dev.CSI_RE.sub("", buf.getvalue())
+            _small[_size] = (_rows, _n, _w, _dev._side_keys(46, _list_keys),
+                             all(label in _text for _, label in _list_keys), _text.count("row"))
+        check("Pokedex: in an 80x24 window the keys sit beside the screen, which gets 17 rows, and it all fits",
+              _small[(80, 24)][0] == 17 and _small[(80, 24)][3] == 1 and _small[(80, 24)][1] <= 23
+              and _small[(80, 24)][2] <= 80 and _small[(80, 24)][4] and _small[(80, 24)][5] == 17)
+        check("Pokedex: in a 100x30 window the keys sit beside the screen in two columns",
+              _small[(100, 30)][3] == 2 and _small[(100, 30)][0] == 21 and _small[(100, 30)][1] <= 29
+              and _small[(100, 30)][2] <= 100 and _small[(100, 30)][4])
+        check("Pokedex: in a narrow window (60 wide) the keys go under the screen, still within the window",
+              _small[(60, 40)][3] == 0 and _small[(60, 40)][2] <= 60 and _small[(60, 40)][1] <= 39 and _small[(60, 40)][4])
     finally:
         _dev.terminal_size = _keep
+    # 24-bit colour: kept where the terminal shows it, the nearest of the 256 colours in macOS Terminal
+    _env_keep = {k: os.environ.get(k) for k in ("TERM_PROGRAM", "COLORTERM")}
+    def _tc(term, colorterm):
+        for k, v in (("TERM_PROGRAM", term), ("COLORTERM", colorterm)):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        return _dev.truecolour()
+    try:
+        _tcs = [_tc("Apple_Terminal", None), _tc("Apple_Terminal", "truecolor"), _tc("iTerm.app", None), _tc("ghostty", None)]
+    finally:
+        for k, v in _env_keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    check("24-bit colour: off only in macOS Terminal without COLORTERM=truecolor", _tcs == [False, True, True, True])
+    _sprite = "\x1b[38;2;255;164;82m▀\x1b[48;2;0;0;0m▄\x1b[0m\x1b[38;2;128;128;128;48;2;255;0;0m▀\x1b[38;5;12m x 38;2;1;2;3\x1b[0m"
+    check("24-bit colour: each colour becomes the nearest 256-colour one (cube or grey); other text is untouched",
+          _dev.to_256(_sprite) == "\x1b[38;5;215m▀\x1b[48;5;16m▄\x1b[0m\x1b[38;5;244;48;5;196m▀\x1b[38;5;12m x 38;2;1;2;3\x1b[0m")
+    # The catch sprite is printed by the zsh script: it converts the same way there
+    _script = open(os.path.join(REPO, "files", "current", "poketerm")).read()
+    _block = _script[_script.index("# === 256 COLOURS FOR macOS TERMINAL ==="):]
+    _block = _block[: _block.index("\nfi\n") + 4]
+    _zsprite = "\n".join(f"\x1b[38;2;{r};{g};{b}m▀\x1b[48;2;{b};{r};{g}m▄\x1b[0m" for r, g, b in
+                         [(255, 164, 82), (0, 0, 0), (128, 128, 128), (205, 106, 106), (17, 99, 250), (250, 250, 240)])
+    _zsprite += "\n\x1b[38;2;10;20;30;48;2;200;100;50m▀\x1b[0m"       # both colours in one code
+    _zr = subprocess.run(["zsh", "-f", "-c", 'sprite="$1"; ' + _block + '\nprint -rn -- "$sprite"', "zsh", _zsprite],
+                         env=dict(os.environ, TERM_PROGRAM="Apple_Terminal", COLORTERM=""), capture_output=True, text=True)
+    # Battles: the team's Poke Balls stay spaced out (a row of their own beside a sprite if need be)
+    _pw = _bui.WIDTH - _bui.SPRITE_W - 1
+    _panel_rows, _squished = [], 0
+    for _label in ("Geodude", "Charmeleon", "Crabominable"):
+        for _size in range(1, 7):
+            for _st, _shiny, _lv in ((None, False, 5), ("paralysis", True, 100)):
+                _v = dict(label=_label, trainer="Lt. Surge", level=_lv, status=_st, shiny=_shiny, gender="female",
+                          alive=_size, size=_size, hp=50, max_hp=90)
+                for _mine in (False, True):
+                    _rows = [_bui.ANSI.sub("", r) for r in _bui.panel(_v, _mine, _pw, own_row=True)]
+                    _panel_rows += _rows
+                    _squished += any("◓◓" in r for r in _rows)
+    check("battles: the team's Poke Balls never close up beside a sprite, and nothing runs past the panel",
+          _squished == 0 and max(len(r) for r in _panel_rows) <= _pw and any("◓ ◓ ◓ ◓ ◓ ◓" in r for r in _panel_rows))
+    # macOS Terminal leaves gaps in block characters: there the device's blocks are solid cells
+    _keep_tp = os.environ.get("TERM_PROGRAM")
+    _keep3 = _dev.terminal_size
+    _drawn_in = {}
+    try:
+        _dev.terminal_size = lambda: (120, 45)
+        for _tp in ("Apple_Terminal", "iTerm.app"):
+            os.environ["TERM_PROGRAM"] = _tp
+            buf = io.StringIO()
+            with _ctx2.redirect_stdout(buf):
+                _dev.show(["row", "\x1b[32m███\x1b[0m bar", "\x1b[38;5;1;48;5;2m▀\x1b[0m"], width=46, info=["x"],
+                          keys=_list_keys, slots=("Gen 1", "Page 1/7"))
+            _drawn_in[_tp] = buf.getvalue()
+    finally:
+        _dev.terminal_size = _keep3
+        if _keep_tp is None:
+            os.environ.pop("TERM_PROGRAM", None)
+        else:
+            os.environ["TERM_PROGRAM"] = _keep_tp
+    _apple, _iterm = _drawn_in["Apple_Terminal"], _drawn_in["iTerm.app"]
+    check("macOS Terminal: the Pokedex is drawn with no block characters (solid cells instead); others keep them",
+          not (set(_apple) & _dev.BLOCKS) and "\x1b[38;5;1;48;5;2m\x1b[7m▅" in _apple
+          and "\x1b[7m" in _apple and "Page 1/7" in _apple
+          and "▀" in _iterm and "███" in _iterm and _dev.CSI_RE.sub("", _apple).count("\n") == _dev.CSI_RE.sub("", _iterm).count("\n"))
+    # Ratty: found with its support query (any other terminal just answers the device attributes query)
+    import ratty as _rt
+    import pty as _pty, threading as _thr
+    def _fake_terminal(reply_ratty, answer=True):
+        master, slave = _pty.openpty()
+        __import__("tty").setcbreak(slave)               # as the Pokedex has it when it asks
+        def _respond():
+            got = b""
+            while b"\x1b[0c" not in got:
+                got += os.read(master, 1024)
+            if answer:
+                os.write(master, (b"\x1b_ratty;g;s;v=1;fmt=obj|glb|stl;payload=1\x1b\\" if reply_ratty else b"") + b"\x1b[?62;22c")
+        _t = _thr.Thread(target=_respond, daemon=True)
+        _t.start()
+        _t0 = time.monotonic()
+        found = _rt.detect(slave, slave, timeout=0.6)
+        _took = time.monotonic() - _t0
+        os.close(master); os.close(slave)
+        return found, _took
+    _yes, _no, _silent = _fake_terminal(True), _fake_terminal(False), _fake_terminal(False, answer=False)
+    check("Ratty: found by its reply; any other terminal answers at once, so there's no waiting",
+          _yes[0] and not _no[0] and _no[1] < 0.3 and not _silent[0])
+    _obj = _rt.model()
+    _reg = _rt.register()
+    _payloads = [part.rsplit(";", 1)[1] for part in _reg.split("\x1b\\") if "source=payload" in part]
+    import base64 as _b64
+    check("Ratty: the model goes in whole base64 chunks with no '=' (Ratty reads '=' as a field)",
+          len(_obj) % 3 == 0 and _payloads and all("=" not in p for p in _payloads)
+          and b"".join(_b64.b64decode(p) for p in _payloads) == _obj
+          and _reg.count("more=0") == 1 and _obj.count(b"\nf ") == 2 * 6 * _obj.count(b"\nv ") // 8)
+    _rt._active, _rt._placed = True, None
+    try:
+        _keep2 = _dev.terminal_size
+        _dev.terminal_size = lambda: (80, 24)
+        buf = io.StringIO()
+        with _ctx2.redirect_stdout(buf):
+            _dev.show(["row"] * 10, width=46, keys=_list_keys)
+            _dev.show(["row"] * 10, width=46, keys=_list_keys)       # same size: placed once
+        _out = buf.getvalue()
+        _frame_w = max(_dev.visible_width(l) for l in _out.split("\x1b[H", 1)[1].split("\n")[:3])
+    finally:
+        _rt._active = False
+        _dev.terminal_size = _keep2
+    _placements = re.findall(r"\x1b_ratty;g;p;([^\x1b]*)", _out)
+    check("Ratty: placed once, in the middle of the Pokedex as drawn, behind it and turned to read from the back",
+          len(_placements) == 1 and f"col={_frame_w // 2};" in _placements[0] and "ry=180" in _placements[0]
+          and "depth=-600" in _placements[0] and "pz=878" in _placements[0])
+    _solid = _script[_script.index("# === SOLID SPRITES IN macOS TERMINAL ==="):]
+    _solid = _solid[: _solid.index("\nfi\n") + 4]
+    _sp = "\x1b[38;5;1m\x1b[48;5;2m▀\x1b[0m \x1b[38;5;3m▄\x1b[0m\n\x1b[38;5;4m▀\x1b[0m"
+    _sr = [subprocess.run(["zsh", "-f", "-c", 'sprite="$1"; ' + _solid + '\nprint -rn -- "$sprite"', "zsh", _sp],
+                          env=dict(os.environ, TERM_PROGRAM=_tp), capture_output=True, text=True).stdout
+           for _tp in ("Apple_Terminal", "iTerm.app")]
+    check("macOS Terminal: the catch sprite's half blocks become even lower blocks, reversed for top halves (no stripes); others unchanged",
+          _sr[0] == _sp.replace("▄", "▅").replace("▀", "\x1b[7m▅\x1b[27m") and _sr[1] == _sp)
+    check("24-bit colour: the catch sprite gets the same 256 colours as the Pokedex in macOS Terminal",
+          _zr.returncode == 0 and _zr.stdout == _dev.to_256(_zsprite) and ";2;" not in _zr.stdout)
     # After a battle: EVs, friendship (a Gym Leader's +3) and an eaten berry are saved to the Pokemon's story
     _cl4 = __import__("collection")
     _rec = _cl4.reconcile()[0]

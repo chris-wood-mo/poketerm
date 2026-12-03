@@ -1124,8 +1124,8 @@ class TradePage:
         s.row(f"{GREEN}You get:{RESET}  {get}")
         if theirs_line:
             s.row(f"          {GREY}{theirs_line}{RESET}")
-        mine = f"{GREEN}✔ you confirmed{RESET}" if snap["my_sig"] else f"{GREY}you haven't confirmed{RESET}"
-        theirs = f"{GREEN}✔ {peer} confirmed{RESET}" if snap["peer_sig"] else f"{GREY}{peer} hasn't confirmed{RESET}"
+        mine = f"{GREEN}✓ you confirmed{RESET}" if snap["my_sig"] else f"{GREY}you haven't confirmed{RESET}"
+        theirs = f"{GREEN}✓ {peer} confirmed{RESET}" if snap["peer_sig"] else f"{GREY}{peer} hasn't confirmed{RESET}"
         s.row(f"{mine}   {theirs}")
         s.sep()
         if phase == "committing":

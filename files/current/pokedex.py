@@ -232,7 +232,7 @@ def search_pokedex(pokedex):
     def describe(e):
         n = pokedex.get(e["name"], {}).get("normal", 0)
         sh = pokedex.get(e["name"], {}).get("shiny", 0)
-        mark = (f"{GREEN}✔{RESET}" if n else f"{GREY}·{RESET}") + (f" {YELLOW}★{RESET}" if sh else "  ")
+        mark = (f"{GREEN}✓{RESET}" if n else f"{GREY}·{RESET}") + (f" {YELLOW}★{RESET}" if sh else "  ")
         return f"{e['no']:03d}  {pretty(e['name'])[:16]:<16} {GREY}Gen {e['gen']}{RESET}  {mark}"
 
     return search.search(entries, "SEARCH THE POKEDEX", describe, width=LIST_WIDTH,
@@ -354,7 +354,7 @@ def settings_page():
                  "Takes about half a", "second. Off: the shiny", "just appears."]),
                ("colourblind", "Colour-blind friendly colours",
                 ["COLOUR-BLIND", "FRIENDLY", "", "Blue and orange instead", "of green and red for", "good and bad, e.g. the",
-                 "✔ and ✖ and the HP and", "stat bars."]
+                 "✓ and ✗ and the HP and", "stat bars."]
                 + (["", "(NO_COLOR is set, so", "colours are off.)"] if __import__("os").environ.get("NO_COLOR") else [])),
                ("update_check", "Daily update check",
                 ["UPDATE CHECK", "", "Once a day, check for a", "new poketerm version", "and tell you about it.", "",
@@ -366,7 +366,7 @@ def settings_page():
                  f"{YELLOW}Catch Pokemon from{RESET}"]
         for i, g in enumerate(settings.ALL_GENERATIONS):
             on = g in values["generations"]
-            box = f"{GREEN}[✔]{RESET}" if on else f"{GREY}[ ]{RESET}"
+            box = f"{GREEN}[✓]{RESET}" if on else f"{GREY}[ ]{RESET}"
             text = f"{box} Gen {g}  {REGIONS[g - 1]:<7} {GREY}{counts[g]} Pokemon{RESET}"
             lines.append(row(text, i == cursor, W))
         lines += ["", f"{YELLOW}Other{RESET}"]
@@ -375,7 +375,7 @@ def settings_page():
             state = f"{GREEN}[On ]{RESET}" if values[key] else f"{RED}[Off]{RESET}"
             lines.append(row(f"{state} {label}", i == cursor, W))
         caught_from = len(values["generations"])
-        # The "✔ Saved" line always has its place, so a change never moves the page.
+        # The "✓ Saved" line always has its place, so a change never moves the page.
         lines += ["", f"{GREY}Changes save straight away and apply from{RESET}",
                   f"{GREY}the next terminal you open.{RESET}", note or "",
                   device.FOOTER, f"{GREY}{'─' * W}{RESET}",                 # the version: at the bottom
@@ -414,11 +414,11 @@ def settings_page():
                 key_name = toggles[cursor - len(settings.ALL_GENERATIONS)][0]
                 values[key_name] = not values[key_name]
             settings.save(values)
-            note = f"{GREEN}✔ Saved{RESET}"
+            note = f"{GREEN}✓ Saved{RESET}"
         elif key == "a":
             values["generations"] = list(settings.ALL_GENERATIONS)
             settings.save(values)
-            note = f"{GREEN}✔ All 8 generations on{RESET}"
+            note = f"{GREEN}✓ All 8 generations on{RESET}"
         elif key in ("b", "q", "\x1b"):
             return
 
@@ -431,8 +431,9 @@ def row(text, selected, width):
     return f"{INVERT}> {plain:<{width - 2}}{RESET}"
 
 
-LIST_KEYS = [("↑↓", "Move"), ("←→", "Page"), ("⏎", "Entry"), ("/", "Search"), ("s", "Settings"),
-             ("p", "Trainer"), ("h", "History"), ("a", "Awards"), ("t", "Trade"), ("b", "Battle"), ("q", "Quit")]
+LIST_KEYS = [("↑↓", "Move"), ("←→", "Page"), ("⏎", "Entry"), ("/", "Search"), ("1-8", "Gens"),
+             ("s", "Settings"), ("p", "Trainer"), ("h", "History"), ("a", "Awards"), ("t", "Trade"),
+             ("b", "Battle"), ("q", "Quit")]
 
 
 def list_page_size():
@@ -481,8 +482,8 @@ def draw(gen, cursor, pkm_list, pokedex):
         p = pkm_list[idx]
         n = pokedex.get(p, {}).get("normal", 0)
         sh = pokedex.get(p, {}).get("shiny", 0)
-        ncell = f"{GREEN}✔{RESET} {n:<4}" if n else f"{RED}✖{RESET} {n:<4}"
-        scell = f"{YELLOW}★{RESET} {sh:<4}" if sh else f"{RED}✖{RESET} {sh:<4}"
+        ncell = f"{GREEN}✓{RESET} {n:<4}" if n else f"{RED}✗{RESET} {n:<4}"
+        scell = f"{YELLOW}★{RESET} {sh:<4}" if sh else f"{RED}✗{RESET} {sh:<4}"
         row = (f" {dex_number(p):03d}{gap}{pretty(p)[:name_w]:<{name_w}}{gap}{ncell}{' ' if tight else '   '}{scell}")
         if idx == cursor:
             plain = re.sub(r"\x1b\[[0-9;]*m", "", row)
@@ -497,8 +498,8 @@ def draw(gen, cursor, pkm_list, pokedex):
     kinds = " · ".join(t.title() for t in types_of(sel))
     info += [f"{kinds}{'  ' if kinds else ''}{INFO_SOFT}{region_of(sel)}{RESET}", INFO_RULE]
     if n or sh:
-        info += [f"{'Normal':<10}{'✔' if n else INFO_SOFT + '✖' + RESET}  {n}",
-                 f"{'Shiny':<10}{'★' if sh else INFO_SOFT + '✖' + RESET}  {sh}"]
+        info += [f"{'Normal':<10}{'✓' if n else INFO_SOFT + '✗' + RESET}  {n}",
+                 f"{'Shiny':<10}{'★' if sh else INFO_SOFT + '✗' + RESET}  {sh}"]
         trades = traded_from(sel)
         if trades:
             peers = list(dict.fromkeys(t["peer"] for t in trades))
@@ -1014,6 +1015,7 @@ def print_help():
     {GREEN}←/→{RESET}           Change pages quickly.
     {GREEN}Enter{RESET}         View detailed stats and sprites (if caught).
     {GREEN}/{RESET}             Search for a Pokemon by name or number (any generation).
+    {GREEN}1-8{RESET}           Switch to that generation's Pokedex.
     {GREEN}s{RESET}             Settings: generations to catch from, system details, animations, update check.
     {GREEN}p{RESET}             View trainer profile, progression and today's daily challenges.
     {GREEN}h{RESET}             Catch history: first, latest and rarest catch, busiest day, time of day.
@@ -1059,7 +1061,14 @@ def main():
     stamp = pokedex_stamp()
     pokedex = load_pokedex()
     cursor = 0
+    cursors = {}                      # where you were in each generation, to come back to
     redraw = True
+
+    def switch_gen(new):
+        nonlocal gen, pkm_list, cursor
+        cursors[gen] = cursor
+        gen, pkm_list = new, load_generation(new)
+        cursor = min(cursors.get(new, 0), len(pkm_list) - 1)
 
     hide_cursor()
     try:
@@ -1115,9 +1124,11 @@ def main():
                 found = search_pokedex(pokedex)
                 if found:
                     if found["gen"] != gen:            # it's in another generation: go there
-                        gen, pkm_list = found["gen"], load_generation(found["gen"])
+                        switch_gen(found["gen"])
                     cursor = pkm_list.index(found["name"])
                 clear()
+            elif key in "12345678" and len(key) == 1:
+                switch_gen(int(key))                  # that generation's Pokedex
             elif key == readchar.key.UP:
                 cursor = max(0, cursor - 1)
             elif key == readchar.key.DOWN:

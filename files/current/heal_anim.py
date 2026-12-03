@@ -151,6 +151,6 @@ def play(team):
             break
         frame(device, team, machine(n, pulse=step + 1, all_lit=True), f"{GREEN}Healing...{RESET}")
         pause(0.15)
-    frame(device, team, machine(n, label="✔ ALL HEALED"), f"{GREEN}{BOLD}Your Pokemon are fully healed!{RESET}", healed=True,
+    frame(device, team, machine(n, label="✓ ALL HEALED"), f"{GREEN}{BOLD}Your Pokemon are fully healed!{RESET}", healed=True,
           info_extra=[f"{GREY}We hope to see{RESET}", f"{GREY}you again!{RESET}"])
     readchar.readkey_timeout(2.5)

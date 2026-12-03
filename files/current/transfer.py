@@ -448,7 +448,7 @@ def export(dest=None, version="unknown"):
         raise TransferError(f"{path} already exists. Choose another name: poketerm --export FILE")
     except OSError as e:
         raise TransferError(f"Couldn't save to {path} ({e.strerror}).")
-    print(f"\n✔ Saved {path} ({max(1, len(blob) // 1024)} KB)")
+    print(f"\n✓ Saved {path} ({max(1, len(blob) // 1024)} KB)")
     print("\nOn your new computer: install poketerm, copy this file over, then run")
     print(f"    poketerm --import {path.name}")
     if summary["identity"]:
@@ -523,7 +523,7 @@ def import_(source, assume_yes=False):
         collection.reconcile()
     except Exception:
         pass                          # the stories catch up on the next catch anyway
-    print(f"\n✔ Imported. Welcome back, {incoming['trainer'] or 'trainer'}!")
+    print(f"\n✓ Imported. Welcome back, {incoming['trainer'] or 'trainer'}!")
     if backup:
         print(f"  This computer's previous progress is saved in {backup}")
     print("  Open the Pokedex with: pokedex")
@@ -568,7 +568,7 @@ def main(argv):
         else:
             raise TransferError("Usage: poketerm --export [FILE]  |  poketerm --import FILE [--yes]")
     except (TransferError, store.TradeError) as e:
-        print(f"✖ {e}", file=sys.stderr)
+        print(f"✗ {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("\nCancelled - nothing was changed.", file=sys.stderr)

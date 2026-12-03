@@ -101,6 +101,22 @@ def sgr(fg=None, bg=None, bold=False):
     return f"\x1b[{';'.join(codes)}m" if codes else ""
 
 
+# macOS Terminal draws block characters (█ ▀ ▄ ▌ ...) from the font, a little
+# short of the line's height and with hairline gaps between cells, so solid
+# shapes built from them come out striped. There the device's own blocks are
+# drawn as coloured spaces instead (a space in reverse video shows its colour
+# across the whole cell): its edges and displays come out solid, a little bolder.
+# Sprites keep their half-block pixels, but drawn as lower blocks, which reach
+# the bottom of the line (see Canvas.put_ansi).
+BLOCKS = set("▀▄█▌▐▖▗▘▝")
+REVERSE = "\x1b[7m"
+
+
+def solid_blocks():
+    """Whether to draw block characters as solid cells (macOS Terminal)."""
+    return os.environ.get("TERM_PROGRAM") == "Apple_Terminal"
+
+
 class Canvas:
     """A grid of cells; each cell is (text, style). Wide characters take two
     cells: the second holds None and is skipped when writing."""
@@ -109,6 +125,7 @@ class Canvas:
         self.w, self.h = width, height
         blank = sgr(bg=bg) if bg is not None else ""
         self.cells = [[(" ", blank) for _ in range(width)] for _ in range(height)]
+        self.solid = solid_blocks() and not no_color()
 
     def put(self, x, y, text, fg=None, bg=None, bold=False):
         style = sgr(fg, bg, bold)
@@ -117,6 +134,10 @@ class Canvas:
             if w == 0:
                 continue
             if 0 <= y < self.h and 0 <= x and x + w <= self.w:
+                if self.solid and ch in BLOCKS and fg is not None:
+                    self.cells[y][x] = (" ", sgr(bg=fg))          # the block's colour, across the cell
+                    x += w
+                    continue
                 self.cells[y][x] = (ch, style)
                 if w == 2:
                     self.cells[y][x + 1] = (None, style)
@@ -155,6 +176,18 @@ class Canvas:
             if col + w > width:
                 break
             if 0 <= y < self.h and x + col + w <= self.w:
+                if ch == "█" and self.solid:
+                    self.cells[y][x + col] = (" ", style + REVERSE)   # the same colour, with no gaps
+                    col += w
+                    continue
+                if ch in "▀▄" and self.solid:
+                    # the same two pixels as a lower block (in reverse video for "▀"): macOS
+                    # Terminal draws "▀" short of the top of the line, leaving a stripe of
+                    # the colour below, and in its fonts "▅" splits the line more evenly
+                    # than "▄" (see the poketerm script)
+                    self.cells[y][x + col] = ("▅", style + REVERSE if ch == "▀" else style)
+                    col += w
+                    continue
                 self.cells[y][x + col] = (ch, style)
                 if w == 2:
                     self.cells[y][x + col + 1] = (None, style)
@@ -182,12 +215,47 @@ def terminal_size():
 
 
 SLIM_CHROME = 8   # slim device rows besides the screen and its key buttons: top strip (2), bezel (4), gap, bottom edge
+SHORT_CHROME = 6  # the same in a short window: the bezel is just the screen's edges (no ⊕ row or status row)
+SHORT_WINDOW = 30 # windows shorter than this get the short bezel
+
+
+def slim_chrome():
+    """Rows of the slim device around its screen (and key buttons) in this window."""
+    return SHORT_CHROME if terminal_size()[1] < SHORT_WINDOW else SLIM_CHROME
 
 
 def _slim_key_rows(keys, width):
     """Rows the slim device's key buttons take, with a gap between rows like the full device."""
     n = max(1, _button_rows(keys, width))
     return 2 * n - 1
+
+
+SIDE_KEYS_MAX = 2   # columns of key buttons beside the slim device's screen
+
+
+def _side_keys(content_width, keys):
+    """How many columns of key buttons fit beside the slim device's screen in
+    this window (0: they go under it). Most terminals open at about 80x24, too
+    short for the full device; with the keys beside the screen instead of under
+    it, the screen gets the window's whole height."""
+    keys = list(keys)
+    if not keys:
+        return 0
+    cols, rows = terminal_size()
+    _, _, cap = _button_grid(keys, 1000)
+    need = cap + 1 + max(len(label) for _, label in keys) + 1
+    spare = cols - (content_width + 2 * (1 + FRAME)) - 2      # beside the screen, inside the body
+    n = min(SIDE_KEYS_MAX, (spare + 1) // (need + 1))
+    if n < 1 or -(-len(keys) // n) > rows - 1 - slim_chrome() + 4:
+        return 0
+    return n
+
+
+def _slim_below(content_width, keys):
+    """Rows the slim device needs under its screen for the key buttons."""
+    if _side_keys(content_width, keys):
+        return 0
+    return _slim_key_rows(keys, content_width + 2 * FRAME - 2)
 
 
 def layout(content_width, content_height, right_rows=0, keys=()):
@@ -198,7 +266,7 @@ def layout(content_width, content_height, right_rows=0, keys=()):
     if left + HINGE + RIGHT_WIDTH <= cols and max(height, right_rows) <= rows - 1:
         return "full"
     slim_w = content_width + 2 * (1 + FRAME)
-    if slim_w <= cols and content_height + SLIM_CHROME + _slim_key_rows(keys, slim_w - 4) <= rows - 1:
+    if slim_w <= cols and content_height + slim_chrome() + _slim_below(content_width, keys) <= rows - 1:
         return "slim"
     return "plain"
 
@@ -208,7 +276,7 @@ def screen_rows(content_width, wanted, extra_plain=0):
     shrink its list to fit the window."""
     cols, rows = terminal_size()
     chrome = TOP_ROWS + BEZEL_ROWS + BOTTOM_ROWS
-    for mode_rows in (rows - 1 - chrome, rows - 1 - SLIM_CHROME - 3):
+    for mode_rows in (rows - 1 - chrome, rows - 1 - slim_chrome() - 3):
         n = min(wanted, mode_rows, STANDARD_ROWS)
         if n >= 6 and layout(content_width, n, keys=[("x", "x")] * 7) != "plain":
             return n
@@ -234,7 +302,7 @@ def page_rows(info=(), keys=()):
     if full:
         return full
     cols, rows = terminal_size()
-    return max(3, min(STANDARD_ROWS, rows - 1 - SLIM_CHROME - _slim_key_rows(keys, STANDARD_WIDTH + 2 * FRAME - 4)))
+    return max(3, min(STANDARD_ROWS, rows - 1 - slim_chrome() - _slim_below(STANDARD_WIDTH, keys)))
 
 
 def _fill(lines, rows, middle):
@@ -265,7 +333,7 @@ def fit_rows(content_width, info=(), keys=()):
         best = rows - 1 - chrome                                  # full device
     slim_w = content_width + 2 * (1 + FRAME)
     if slim_w <= cols:                                            # slim device
-        best = max(best, rows - 1 - SLIM_CHROME - _slim_key_rows(keys, slim_w - 4))
+        best = max(best, rows - 1 - slim_chrome() - _slim_below(content_width, keys))
     width = min(content_width, max(10, cols - 4))
     plain = rows - 1 - 2 - 2 - len(_wrap_keys(list(keys), width))  # compact: borders, rule, status, keys
     return max(min(STANDARD_ROWS, max(best, plain)), 3)
@@ -279,6 +347,55 @@ def fit_rows(content_width, info=(), keys=()):
 # scroll history, a few even on the alternate screen. (Nothing scrolls off
 # the top either: the layouts below always fit a page to the window.)
 SCROLL_KEYS = ("\x1b[A", "\x1b[B")      # ↑ ↓ - what the mouse wheel sends on the alternate screen
+
+
+# -- 24-bit colour ---------------------------------------------------------------
+# Sprites carry 24-bit colours (from pokemon-colorscripts). macOS Terminal before
+# macOS 26 can't show them, so there every 24-bit colour is swapped for the
+# nearest of the 256 colours, the way tools like bat do.
+RGB_RE = re.compile(r"(?<=[\[;])([34])8;2;(\d+);(\d+);(\d+)(?=[;m])")
+CUBE = (0, 95, 135, 175, 215, 255)
+
+
+def truecolour():
+    """Whether this terminal shows 24-bit colour."""
+    if os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"):
+        return True
+    return os.environ.get("TERM_PROGRAM") != "Apple_Terminal"
+
+
+def nearest_256(r, g, b):
+    """The xterm 256-colour palette entry closest to this colour: from the 6x6x6
+    colour cube or the 24 greys, whichever is nearer."""
+    idx = [0 if v < 48 else 1 if v < 115 else (v - 35) // 40 for v in (r, g, b)]
+    cube = [CUBE[i] for i in idx]
+    grey_i = max(0, min(23, ((r + g + b) // 3 - 8) // 10))
+    grey = 8 + 10 * grey_i
+    d_cube = sum((a - c) ** 2 for a, c in zip((r, g, b), cube))
+    d_grey = sum((a - grey) ** 2 for a in (r, g, b))
+    if d_grey < d_cube:
+        return 232 + grey_i
+    return 16 + 36 * idx[0] + 6 * idx[1] + idx[2]
+
+
+def to_256(text):
+    """`text` with every 24-bit colour replaced by its nearest 256-colour one."""
+    if ";2;" not in text:
+        return text
+    return RGB_RE.sub(lambda m: f"{m.group(1)}8;5;{nearest_256(*map(int, m.groups()[1:]))}", text)
+
+
+class _Colour256:
+    """Standard output for a terminal without 24-bit colour."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, text):
+        return self._stream.write(to_256(text))
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
 
 
 @contextlib.contextmanager
@@ -301,9 +418,17 @@ def fullscreen():
         saved = None
     sys.stdout.write("\x1b[?1049h\x1b[H")
     sys.stdout.flush()
+    plain_stdout = sys.stdout
+    if not truecolour():
+        sys.stdout = _Colour256(sys.stdout)
+    import ratty
+    if saved is not None:
+        ratty.start()
     try:
         yield
     finally:
+        ratty.stop()
+        sys.stdout = plain_stdout
         sys.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l")     # colours off, cursor on, your terminal back
         sys.stdout.flush()
         if saved is not None:
@@ -543,6 +668,8 @@ def show(lines, width=None, info=None, keys=(), slots=("", ""), lights=(True, Fa
         frame = _device(lines, width, info, keys, slots, lights, status, mode)
     if no_color():
         frame = [strip_colour(l) for l in frame]
+    import ratty
+    ratty.fit(max((visible_width(l) for l in frame[:3]), default=0), len(frame))
     # ESC[K after each row: clear anything left of a wider earlier frame.
     sys.stdout.write("".join(out) + "\x1b[H" + "\x1b[K\n".join(frame) + "\x1b[K\n\x1b[J")
     sys.stdout.flush()
@@ -630,8 +757,9 @@ def _button_rows(keys, width, columns=None):
     return (len(list(keys)) + per_row - 1) // per_row
 
 
-def _draw_buttons(c, x0, y0, width, keys, columns=None):
-    """Draw the key buttons as an even grid (a blank row between rows)."""
+def _draw_buttons(c, x0, y0, width, keys, columns=None, step=2):
+    """Draw the key buttons as an even grid (a blank row between rows, or
+    none with step=1)."""
     keys = list(keys)
     per_row, _, cap = _button_grid(keys, width, columns)
     # Column edges spread over the whole width, so the grid's right edge lines
@@ -639,7 +767,7 @@ def _draw_buttons(c, x0, y0, width, keys, columns=None):
     edges = [round(i * (width + 1) / per_row) for i in range(per_row + 1)]
     for i, (key, label) in enumerate(keys):
         r, col = divmod(i, per_row)
-        x, y = x0 + edges[col], y0 + r * 2
+        x, y = x0 + edges[col], y0 + r * step
         cell = edges[col + 1] - edges[col] - 1
         c.fill(x, y, cell, 1, BLUE)
         pad = cap - visible_width(key)
@@ -654,9 +782,20 @@ def _slim(lines, width, info, keys, slots, lights, status):
     of 16, so it fits where the full device can't."""
     cols, rows = terminal_size()
     side = 1
-    total_w = width + 2 * (side + FRAME)
-    key_h = _slim_key_rows(keys, total_w - 4)                # a gap between rows, like the full device
-    room = rows - 1 - SLIM_CHROME - key_h
+    keys = list(keys)
+    side_cols = _side_keys(width, keys)
+    screen_w = width + 2 * (side + FRAME)
+    if side_cols:
+        # The keys beside the screen: as wide as their buttons need, in one or two columns
+        _, _, cap = _button_grid(keys, 1000)
+        need = cap + 1 + max(len(label) for _, label in keys) + 1
+        keys_w = side_cols * need + side_cols - 1
+        total_w = screen_w + keys_w + 2
+        key_h = 0
+    else:
+        total_w = screen_w
+        key_h = _slim_key_rows(keys, total_w - 4)            # a gap between rows, like the full device
+    room = rows - 1 - slim_chrome() - key_h
     body = list(lines)
     extra = [l for l in info if CSI_RE.sub("", l).strip()]
     if extra and len(body) + 1 + len(extra) <= room:
@@ -664,13 +803,16 @@ def _slim(lines, width, info, keys, slots, lights, status):
     if len(body) > room:
         body = body[: max(1, room - 1)] + ["\x1b[38;5;245m(make the window taller to see more)\x1b[0m"]
     height = len(body)
-    total_h = height + SLIM_CHROME + key_h
+    total_h = height + slim_chrome() + key_h
     c = Canvas(total_w, total_h)
     c.fill(0, 0, total_w, total_h, CASE)
     c.put(0, 0, "▀" * total_w, fg=CASE_DARK, bg=CASE)              # top edge
     c.fill(0, 0, 1, total_h, CASE_DARK)
     c.fill(total_w - 1, 0, 1, total_h, CASE_DARK)
     c.fill(0, total_h - 1, total_w, 1, CASE_DARK)
+    if side_cols:
+        # a seam between the screen and its keys, like the hinge on the full device
+        c.fill(screen_w - 1, 2, 1, total_h - 3, CASE_DARK)
     # lens and lights, small, in the top strip
     c.put(2, 1, "▐", fg=255, bg=CASE)
     c.put(3, 1, "▀", fg=153, bg=BLUE)
@@ -683,9 +825,11 @@ def _slim(lines, width, info, keys, slots, lights, status):
     # bezel and screen
     bx, by = side, 2
     bw = width + 2 * FRAME
-    c.fill(bx, by, bw, height + 4, BEZEL)
-    sx, sy, sw = bx + 2, by + 2, width + 2
-    c.put(bx + bw // 2 - 2, by, "⊕ ⊕", fg=LIGHT_RED, bg=BEZEL)
+    short = slim_chrome() == SHORT_CHROME                    # no ⊕ row or status row: the screen gets them
+    c.fill(bx, by, bw, height + (2 if short else 4), BEZEL)
+    sx, sy, sw = bx + 2, by + (1 if short else 2), width + 2
+    if not short:
+        c.put(bx + bw // 2 - 2, by, "⊕ ⊕", fg=LIGHT_RED, bg=BEZEL)
     c.put(sx - 1, sy - 1, "▗" + "▄" * sw + "▖", fg=SCREEN_EDGE, bg=BEZEL)
     for y in range(sy, sy + height):
         c.put(sx - 1, y, "▐", fg=SCREEN_EDGE, bg=BEZEL)
@@ -695,12 +839,19 @@ def _slim(lines, width, info, keys, slots, lights, status):
     base = sgr(SCREEN_FG, SCREEN)
     for i, line in enumerate(body):
         c.put_ansi(bx + FRAME, sy + i, line, width, base)
-    c.put(bx + 2, by + height + 3, "●", fg=LIGHT_RED, bg=BEZEL)
-    if status:
-        c.put(bx + 4, by + height + 3, fit_words(status, bw - 14), fg=BEZEL_DARK, bg=BEZEL)
-    c.put(bx + bw - 7, by + height + 3, "≡≡≡≡≡", fg=BEZEL_DARK, bg=BEZEL)
-    # the key buttons, where the controls would be
-    _draw_buttons(c, 2, by + height + 5, total_w - 4, keys)
+    if not short:
+        c.put(bx + 2, by + height + 3, "●", fg=LIGHT_RED, bg=BEZEL)
+        if status:
+            c.put(bx + 4, by + height + 3, fit_words(status, bw - 14), fg=BEZEL_DARK, bg=BEZEL)
+        c.put(bx + bw - 7, by + height + 3, "≡≡≡≡≡", fg=BEZEL_DARK, bg=BEZEL)
+    if side_cols:
+        # the key buttons beside the screen, spaced out like the full device's when there's room
+        n_rows = -(-len(keys) // side_cols)
+        step = 2 if 2 * n_rows - 1 <= total_h - by - 2 else 1
+        _draw_buttons(c, screen_w + 1, by, keys_w, keys, side_cols, step)
+    else:
+        # the key buttons, where the controls would be
+        _draw_buttons(c, 2, by + height + (3 if short else 5), total_w - 4, keys)
     return c.render()
 
 
@@ -783,9 +934,10 @@ def _device(lines, width, info, keys, slots, lights, status, mode):
     c.put(SIDE + 12, cy, "▄▄▄▄", fg=GREEN_BTN, bg=CASE)
     status_w = min(max(14, len(status) + 4), max(14, left_w - 26))
     # green status display: an inset screen like the two on the right, text centred
-    c.put(SIDE + 6, cy + 1, "▄" * status_w, fg=GREEN_BTN, bg=CASE)
+    if not c.solid:                    # (solid cells: just the middle row, or it would run into the pills)
+        c.put(SIDE + 6, cy + 1, "▄" * status_w, fg=GREEN_BTN, bg=CASE)
+        c.put(SIDE + 6, cy + 3, "▀" * status_w, fg=GREEN_BTN, bg=CASE)
     c.fill(SIDE + 6, cy + 2, status_w, 1, GREEN_BTN)
-    c.put(SIDE + 6, cy + 3, "▀" * status_w, fg=GREEN_BTN, bg=CASE)
     shown = fit_words(status, status_w - 2)
     c.put(SIDE + 6 + (status_w - len(shown)) // 2, cy + 2, shown, fg=GREEN_DARK, bg=GREEN_BTN, bold=True)
     dx = left_w - SIDE - 9                                          # d-pad

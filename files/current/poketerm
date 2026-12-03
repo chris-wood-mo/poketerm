@@ -385,6 +385,45 @@ if [ "$shiny" = true ]; then
     sprite="$("$COLORSCRIPTS" --no-title -n "$base_name" -s 2>/dev/null)"
 fi
 
+# === 256 COLOURS FOR macOS TERMINAL ===
+# Sprites use 24-bit colour, which macOS Terminal before macOS 26 can't show:
+# there each colour becomes the nearest of the 256 colours (as tools like bat do).
+if [[ "$TERM_PROGRAM" == Apple_Terminal && "${(L)COLORTERM}" != (truecolor|24bit) ]]; then
+    () {
+        local line out rest all="" n
+        local -i r g b ri gi bi grey dc dg
+        local -a cube=(0 95 135 175 215 255)
+        for line in "${(@f)sprite}"; do
+            out="" rest="$line"
+            while [[ "$rest" =~ '([34])8;2;([0-9]+);([0-9]+);([0-9]+)([;m])' ]]; do
+                r=$match[2] g=$match[3] b=$match[4]
+                (( ri = r < 48 ? 0 : r < 115 ? 1 : (r - 35) / 40 ))
+                (( gi = g < 48 ? 0 : g < 115 ? 1 : (g - 35) / 40 ))
+                (( bi = b < 48 ? 0 : b < 115 ? 1 : (b - 35) / 40 ))
+                (( grey = ((r + g + b) / 3 - 8) / 10, grey = grey < 0 ? 0 : grey > 23 ? 23 : grey ))
+                (( dc = (r - cube[ri+1]) ** 2 + (g - cube[gi+1]) ** 2 + (b - cube[bi+1]) ** 2 ))
+                (( dg = (r - 8 - 10 * grey) ** 2 + (g - 8 - 10 * grey) ** 2 + (b - 8 - 10 * grey) ** 2 ))
+                (( n = dg < dc ? 232 + grey : 16 + 36 * ri + 6 * gi + bi ))
+                out+="${rest[1,MBEGIN-1]}${match[1]}8;5;${n}${match[5]}"
+                rest="${rest[MEND+1,-1]}"
+            done
+            all+="$out$rest"$'\n'
+        done
+        sprite="${all%$'\n'}"
+    }
+fi
+
+# === SOLID SPRITES IN macOS TERMINAL ===
+# macOS Terminal draws "▀" short of the top of the line, so every row of the
+# sprite gets a stripe of the colour below it. A lower block in reverse video is
+# the same two pixels (the top colour fills the cell, the bottom one is the glyph)
+# and reaches the bottom of the line, so it leaves no stripes. "▅" rather than
+# "▄": in its fonts (SF Mono, Menlo) "▄" tops out below the middle of the line,
+# making the two pixels 57/43, while "▅" makes them about even (46/52).
+if [[ "$TERM_PROGRAM" == Apple_Terminal ]]; then
+    () { local swap=$'\e[7m▅\e[27m'; sprite="${${sprite//▄/▅}//▀/$swap}"; }
+fi
+
 
 # === FORMAT NAME FOR POKEDEX STORAGE ===
 if [ "$shiny" = true ]; then

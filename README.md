@@ -61,6 +61,27 @@ Every new terminal catches a random Pokémon, sometimes a rare shiny, and draws 
 
 The installer sets up everything else, including poketerm's own Python (see [poketerm's own Python](#poketerms-own-python)).
 
+### Terminals
+
+poketerm runs in any terminal with UTF-8 and 256 colours. The Pokédex fits itself to your window. At 100 columns by 40 rows or more you get the full two-half Pokédex. In smaller windows, such as the 80×24 most terminals open at, it switches to a slimmer Pokédex with its keys beside the screen.
+
+**Seeing the slim Pokédex in a big window?** Your terminal's font is too large for the full one to fit. Make the font a little smaller: <kbd>Cmd</kbd>+<kbd>-</kbd> in most macOS terminals, <kbd>Ctrl</kbd>+<kbd>-</kbd> in most Linux terminals and in Ratty.
+
+It has been tested in:
+
+| Terminal | Tested on |
+|---|---|
+| iTerm2 | macOS |
+| Ghostty | Linux |
+| kitty | Linux |
+| WezTerm | Linux |
+| Alacritty | Linux |
+| GNOME Terminal | Linux |
+| Konsole | Linux |
+| Xfce Terminal | Linux |
+| xterm | Linux |
+| Ratty | macOS, Linux |
+
 ## Installation
 
 ```bash
@@ -107,6 +128,7 @@ pokedex 3         # open it at Generation 3
 | `←` `→` | Previous / next page |
 | `Enter` | Open the selected Pokémon's entry |
 | `/` | Search by name or number in every generation, e.g. `pika`, `mr mime` or `150` |
+| `1`–`8` | Switch to that generation's Pokédex |
 | `p` | Trainer profile |
 | `h` | [Catch history](#catch-history) |
 | `a` | Achievements |
@@ -305,7 +327,7 @@ Open the Pokédex and press `s`. Use `↑` `↓` to move and `Enter` to change a
 | **System details** | Show or hide system information (OS, host, …) beside each catch |
 | **Animations** | Play the Poké Ball animation when a trade completes, and the healing animation after a battle, or skip them |
 | **Shiny sparkle in new terminals** | When you open a new terminal and it catches a shiny, stars burst around it, like in the games. It takes about half a second; turn it off and the shiny just appears |
-| **Colour-blind friendly colours** | Blue and orange instead of green and red wherever colour means good or bad: the ✔ and ✖, HP and stat bars, and progress |
+| **Colour-blind friendly colours** | Blue and orange instead of green and red wherever colour means good or bad: the ✓ and ✗, HP and stat bars, and progress |
 | **Daily update check** | Check once a day for a new version of poketerm |
 
 **No colour at all?** Set the `NO_COLOR` environment variable (see [no-color.org](https://no-color.org)). The Pokédex then uses its plain text layout, with bold and highlighted rows so you can still see what's selected, and bars show their empty part as ░. The sprite shown when a terminal opens keeps its colours.

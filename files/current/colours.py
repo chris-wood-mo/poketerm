@@ -1,7 +1,7 @@
 """Colour accessibility for everything poketerm draws.
 
 Colour-blind friendly palette (a setting): every colour poketerm itself uses
-in green or red - the ✔ and ✖, HP, stat and progress bars, messages, the
+in green or red - the ✓ and ✗, HP, stat and progress bars, messages, the
 favourites' colour swatches, rank badges, achievement headings - becomes blue
 or orange (Okabe-Ito colours, designed to stay distinct with the common kinds
 of colour blindness). Pictures keep their real colours: Pokemon sprites and

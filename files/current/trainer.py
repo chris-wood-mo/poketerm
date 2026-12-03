@@ -117,7 +117,7 @@ def choose_from_list(title, options, header=()):
                                slots=("Setup", ""), max_len=3, allowed=str.isdigit).strip()
         if choice.isdigit() and 1 <= int(choice) <= len(options):
             return options[int(choice) - 1]
-        error = f"✖ Type a number from 1 to {len(options)}."
+        error = f"✗ Type a number from 1 to {len(options)}."
 
 def get_pokemon_color_code(pokemon_name: str) -> int:
     name = normalize_name(pokemon_name)
@@ -336,7 +336,7 @@ def choose_favourite_pokemon(max_dex, all_pokemon_list):
                  f"• Or a National Dex number (1-{max_dex})", "• No duplicates", ""]
         for i, dex in enumerate(favourites, 1):
             name = next(n for d, n in all_pokemon_list if d == dex)
-            lines.append(f"  {GREEN}✔{RESET} {i}) #{dex:03d} {name.title()}")
+            lines.append(f"  {GREEN}✓{RESET} {i}) #{dex:03d} {name.title()}")
         if note:
             lines += ["", note]
         raw = device.prompt(lines, f"Favourite {len(favourites)+1}/6:", info=SETUP_INFO,
@@ -351,19 +351,19 @@ def choose_favourite_pokemon(max_dex, all_pokemon_list):
         elif raw.isdigit():
             dex = int(raw)
             if dex < 1 or dex > max_dex:
-                note = f"{RED}✖ Dex number must be between 1 and {max_dex}{RESET}"
+                note = f"{RED}✗ Dex number must be between 1 and {max_dex}{RESET}"
                 continue
         else:
-            note = f"{RED}✖ Unknown Pokemon name{RESET}"
+            note = f"{RED}✗ Unknown Pokemon name{RESET}"
             continue
 
         if dex in favourites:
-            note = f"{RED}✖ Pokemon already selected{RESET}"
+            note = f"{RED}✗ Pokemon already selected{RESET}"
             continue
 
         favourites.append(dex)
         name = next(n for d, n in all_pokemon_list if d == dex)
-        note = f"{GREEN}✔ Added #{dex} {name.title()}{RESET}"
+        note = f"{GREEN}✓ Added #{dex} {name.title()}{RESET}"
 
     return favourites
 
@@ -379,7 +379,7 @@ def create_trainer_profile(editing=False):
         lines = header + ["What's your name?"] + (["", f"{RED}{error}{RESET}"] if error else [])
         name = device.prompt(lines, "Trainer name (letters only):", info=SETUP_INFO,
                              slots=("Setup", ""), max_len=12).strip().title()
-        error = "✖ Letters only, up to 12 of them."
+        error = "✗ Letters only, up to 12 of them."
 
     regions = list(HOME_TOWNS.keys())
     region = choose_from_list("Choose your home region", regions)
@@ -565,7 +565,7 @@ def render_trainer_profile(gen_progress):
         current = streak_current if alive else 0
         caught_today = daily_catch_count if trainer.get("daily_catch", {}).get("date") == today.isoformat() else 0
         if last == today:
-            note = f"{GREEN}✔ Streak safe today - see you tomorrow!{RESET}"
+            note = f"{GREEN}✓ Streak safe today - see you tomorrow!{RESET}"
         elif alive:
             note = f"{YELLOW}Catch one today to make it {current + 1} days.{RESET}"
         else:
@@ -605,7 +605,7 @@ def render_trainer_profile(gen_progress):
             caught, total = gen_progress[gen]
             done = caught == total and total > 0
             colour = GREEN if done else YELLOW if caught > 0 else RED
-            rows.append(f"Gen {gen}  {bar(caught, total, width=18)} {colour}{caught:>3}/{total}{' ✔' if done else ''}{RESET}")
+            rows.append(f"Gen {gen}  {bar(caught, total, width=18)} {colour}{caught:>3}/{total}{' ✓' if done else ''}{RESET}")
         return rows + ["", f"{GREY}Completed generations: 1 in 50 shiny.{RESET}"]
 
     def favourite_types(name):
@@ -644,12 +644,12 @@ def render_trainer_profile(gen_progress):
         for c in st["items"]:
             filled = round(14 * c["done"] / c["target"])
             gauge = f"\033[38;5;71m{'▆' * filled}\033[38;5;238m{'▆' * (14 - filled)}{RESET}"
-            mark = f"{GREEN}✔{RESET}" if c["claimed"] else " "
+            mark = f"{GREEN}✓{RESET}" if c["claimed"] else " "
             rows += ["", f"{mark} {c['text']}", f"  {gauge} {c['done']}/{c['target']}  {GREY}+{c['xp']} XP{RESET}"]
         done = sum(c["claimed"] for c in st["items"])
         rows += ["", f"{GREY}{done}/3 done. All three: +100 XP more.{RESET}"]
         if st.get("new"):
-            rows += [f"{GREEN}✔ Done: {', '.join(st['new'])}! +{st['xp']} XP{RESET}"[:W + 20]]
+            rows += [f"{GREEN}✓ Done: {', '.join(st['new'])}! +{st['xp']} XP{RESET}"[:W + 20]]
         if st.get("problem"):
             rows += [f"{RED}{st['problem'][:W]}{RESET}"]
         return rows

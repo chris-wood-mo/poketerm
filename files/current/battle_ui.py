@@ -60,7 +60,7 @@ def team_entries():
 
 
 def describe(e, chosen=None):
-    mark = f"{GREEN}✔{RESET}" if chosen else " "
+    mark = f"{GREEN}✓{RESET}" if chosen else " "
     heart = f"{RED}♥{RESET}" if e["rec"].get("favourite") else " "
     star = f"{YELLOW}★{RESET}" if e["shiny"] else " "
     ribbon = "\033[1;38;5;220m✪\033[0m" if any(r.get("kind") == "champion" for r in e["rec"].get("ribbons") or []) else " "
@@ -461,25 +461,45 @@ def party_balls(v, gap=" "):
     return gap.join(f"{BALL_COLOUR[s]}◓{RESET}" for s in states)
 
 
-def panel(v, mine, W):
-    """Two lines for one side's Pokemon."""
+def panel(v, mine, W, own_row=False):
+    """The lines for one side's Pokemon: its name and team, then its HP.
+
+    Beside a sprite (`own_row`: there are spare rows there) the team's Poke Balls
+    get a row of their own above the name, lined up with it and the HP bar on the
+    left, the same for both sides and any team size. Without that room they sit
+    at the end of the name line, spaced out, closing up only if they must."""
     balls = party_balls(v)
-    owner = "Your" if mine else f"{v['trainer']}'s"
     status = f" {YELLOW}{STATUS_TAG[v['status']]}{RESET}" if v.get("status") in STATUS_TAG else ""
     star = f" {YELLOW}★{RESET}" if v.get("shiny") else ""
     sign = {"male": f"\033[38;5;75m♂{RESET}", "female": f"\033[38;5;204m♀{RESET}"}.get(v.get("gender"), "")
-    head = f"{GREY}{owner}{RESET} {BOLD}{v['label']}{RESET}{sign}{star} Lv{v['level']}{status}"
-    if len(ANSI.sub("", head + " " + balls)) > W:
-        balls = party_balls(v, gap="")                  # a long name: the balls close up to fit
-    over = len(ANSI.sub("", head + " " + balls)) - W
-    if over > 0 and not mine:                           # still too long: shorten the trainer's name
-        owner = v["trainer"][:max(1, len(v["trainer"]) - over - 1)] + "…'s"
-        head = f"{GREY}{owner}{RESET} {BOLD}{v['label']}{RESET}{sign}{star} Lv{v['level']}{status}"
-    pad = max(1, W - len(ANSI.sub("", head)) - len(ANSI.sub("", balls)))
+    vis = lambda text: len(ANSI.sub("", text))
+
+    def name_line(room):
+        """The name line, at most `room` wide: "Your" goes first, then the trainer's name is shortened."""
+        owner = "Your" if mine else f"{v['trainer']}'s"
+        rest = f"{BOLD}{v['label']}{RESET}{sign}{star} Lv{v['level']}{status}"
+        head = f"{GREY}{owner}{RESET} {rest}"
+        over = vis(head) - room
+        if over > 0 and mine:
+            head = rest
+        elif over > 0:
+            owner = v["trainer"][:max(1, len(v["trainer"]) - over - 1)] + "…'s"
+            head = f"{GREY}{owner}{RESET} {rest}"
+            if vis(head) > room:                        # even shortened it doesn't fit: just the Pokemon
+                head = rest
+        return head
+
     # As in the games: your own Pokemon's HP in numbers, the opponent's only as its bar
     hp_text = f"{round(v['hp']):>3}/{v['max_hp']:<3}" if mine else ""      # (mid-drain the HP isn't whole)
-    bar_w = max(8, W - 12)
-    return [head + " " * pad + balls, f"{hp_bar(v['hp'], v['max_hp'], bar_w)} {hp_text}"]
+    hp_line = f"{hp_bar(v['hp'], v['max_hp'], max(8, W - 12))} {hp_text}"
+    head = name_line(W)
+    if own_row:
+        return [balls, head, hp_line]                   # above the name, from its left edge
+    if vis(head) + 1 + vis(balls) <= W:
+        return [head + " " * (W - vis(head) - vis(balls)) + balls, hp_line]
+    balls = party_balls(v, gap="")                      # no room anywhere else: the balls close up
+    head = name_line(W - 1 - vis(balls))
+    return [head + " " * max(1, W - vis(head) - vis(balls)) + balls, hp_line]
 
 
 def move_rows(fighter, cursor, W):
@@ -568,12 +588,13 @@ def sprite_block(v, mine, W, anim):
     if a.get("tint"):                                  # a red glow going back, a white flash coming out
         sprite = [TINT_RE.sub(lambda m: f"{m.group(1)};5;{a['tint']}", l) for l in sprite]
     pw = W - SPRITE_W - 1
-    pan = ["", ""] if gone or a.get("nopanel") else panel(v, mine, pw)
+    pan = ["", ""] if gone or a.get("nopanel") else panel(v, mine, pw, own_row=True)
     box = place(sprite, SPRITE_W, SPRITE_H, a.get("dx", 0), a.get("hide") or gone, a.get("sink", 0), right=not mine)
     rows = []
     for i in range(SPRITE_H):
         # Opponent: panel at the top left, sprite on the right. You: sprite left, panel bottom right.
-        text = pan[i] if (not mine and i < 2) else pan[i - (SPRITE_H - 2)] if (mine and i >= SPRITE_H - 2) else ""
+        first = SPRITE_H - len(pan)
+        text = pan[i] if (not mine and i < len(pan)) else pan[i - first] if (mine and i >= first) else ""
         text += " " * max(0, pw - len(ANSI.sub("", text)))
         rows.append(f"{text} {box[i]}" if not mine else f"{box[i]} {text}")
     return rows
@@ -588,12 +609,19 @@ def screen(title, view, log, menu, info, status, keys, W=WIDTH, anim=None, typed
     if typed is not None and newest_shown and log:
         log = log[:-1] + [log[-1][:typed]]
     lines = [f"{YELLOW}{BOLD}{title:^{W}}{RESET}", f"{GREY}{'─' * W}{RESET}"]
-    needed = 2 + 2 * SPRITE_H + 2 + LOG_ROWS + max(len(menu), MENU_ROWS)
+    menu_rows = max(len(menu), MENU_ROWS)
+    needed = 2 + 2 * SPRITE_H + 2 + LOG_ROWS + menu_rows
+    log_least = LOG_ROWS
     if device.fit_rows(W, info, keys) >= needed:
         lines += sprite_block(view[1], False, W, (anim or {}).get(1))
         lines += sprite_block(view[0], True, W, (anim or {}).get(0))
-    else:                                # a small window: no sprites
-        lines += panel(view[1], False, W) + [""] + panel(view[0], True, W)
+    elif device.page_rows(info, keys) >= 2 + 5 + 1 + LOG_ROWS + 1 + menu_rows:
+        lines += panel(view[1], False, W) + [""] + panel(view[0], True, W)     # a small window: no sprites
+    else:
+        # A very short window: no title or gap either, and fewer log rows, so the
+        # four moves always fit (the device's own label already says "Battle")
+        lines = panel(view[1], False, W) + panel(view[0], True, W)
+        log_least = 1
     field = " · ".join(x for x in (WEATHER_LABEL.get(view[0].get("weather")),
                                    TERRAIN_LABEL.get(view[0].get("terrain"))) if x)
     if field:                            # the weather and terrain, as the games show them
@@ -605,11 +633,11 @@ def screen(title, view, log, menu, info, status, keys, W=WIDTH, anim=None, typed
     # The log fills the screen down to the menu, which always has room for the
     # four moves at the bottom (so nothing moves between choosing and watching).
     # A message too long for one line wraps onto the next (never cut off); the newest rows show.
-    log_rows = max(LOG_ROWS, device.page_rows(info, keys) - len(lines) - 1 - max(len(menu), MENU_ROWS))
+    log_rows = max(log_least, device.page_rows(info, keys) - len(lines) - 1 - menu_rows)
     rows = [row for l in log[-log_rows:] for row in (textwrap.wrap(l, W) or [""])]
     shown = rows[-log_rows:]
     lines += shown + [""] * (log_rows - len(shown))
-    lines += [device.FOOTER, f"{GREY}{'─' * W}{RESET}"] + menu + [""] * (MENU_ROWS - len(menu))
+    lines += [device.FOOTER, f"{GREY}{'─' * W}{RESET}"] + menu + [""] * (menu_rows - len(menu))
     device.show(lines, width=W, info=info, keys=keys, slots=("Battle", f"Turn {status}"),
                 lights=(True, view[0]["hp"] < view[0]["max_hp"] // 5, view[0]["hp"] > 0),
                 status="Battle!", title="Battle", wrap=False)
@@ -1304,7 +1332,7 @@ def gyms_page():
             # Their levels aren't shown: you find out when they send their Pokemon out.
             if i < done:
                 won = f"\033[38;5;{badge_art.CASE_COLOURS[i]}m●{RESET}" if i < gyms.GYM_COUNT else " "
-                status = f"{GREEN}✔{RESET}{won}"
+                status = f"{GREEN}✓{RESET}{won}"
             elif i == done:
                 status = f"{YELLOW}●{RESET} "
             else:
@@ -1625,7 +1653,7 @@ def release_duplicates():
         gone, xp, candy = release.release([r["id"] for r in going])
     except release.ReleaseError as e:
         return f"{RED}{e}{RESET}"
-    return f"{GREEN}✔ Released {len(gone)} duplicates: +{xp} XP and {candy} candy.{RESET}"
+    return f"{GREEN}✓ Released {len(gone)} duplicates: +{xp} XP and {candy} candy.{RESET}"
 
 
 def trainer_name():
