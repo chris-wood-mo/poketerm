@@ -1902,7 +1902,8 @@ def unit_tests():
     check("Ratty: the model goes in whole base64 chunks with no '=' (Ratty reads '=' as a field)",
           len(_obj) % 3 == 0 and _payloads and all("=" not in p for p in _payloads)
           and b"".join(_b64.b64decode(p) for p in _payloads) == _obj
-          and _reg.count("more=0") == 1 and _obj.count(b"\nf ") == 2 * 6 * _obj.count(b"\nv ") // 8)
+          and _reg.count("more=0") == 1 and _obj.count(b"\nf ") == 2 * _obj.count(b"\nv ") // 4
+          and b"vn 0 0 1" in _obj and b"vn 0 0 -1" not in _obj)        # flat, facing the way it reads
     _rt._active, _rt._placed = True, None
     try:
         _keep2 = _dev.terminal_size

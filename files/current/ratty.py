@@ -22,8 +22,10 @@ OBJECT_ID = 31415
 DEPTH_FIELD = -600.0      # flat 2D: z = 10 + 4 * depth + pz = -1512, past the camera's 1200
 FORWARD = 878.0           # 3D:      z = 8 + 1.5 * depth + pz = -14, just behind the screen
 CHUNK = 3 * 1024          # bytes per payload chunk, a multiple of 3 so no chunk is padded with "="
-DEPTH = 0.4               # how thick the letters are, in font pixels
-COLOUR = "ffcb05"         # Pokemon yellow
+LETTERS = "1 0.597 0.002" # Pokemon yellow (ffcb05), as linear vertex colour
+PLATE = "0 0 0"           # the black plate behind them
+PLATE_GAP = 0.3           # how far behind the letters the plate is, in font pixels
+MARGIN = 1.5              # how far the plate reaches past the letters
 DA_REPLY = re.compile(rb"\x1b\[\?[\d;]*c")
 
 GLYPHS = {
@@ -73,7 +75,14 @@ def detect(fd_in=None, fd_out=None, timeout=0.5):
 
 
 def model():
-    """The lettering as an OBJ mesh: one box per run of lit pixels."""
+    """The lettering as an OBJ mesh: one flat rectangle per run of lit pixels,
+    in yellow, on a black plate just behind it (on the screen's side).
+
+    Ratty's sample config makes the window 80% opaque, so in 3D whatever is just
+    behind the screen shows through from the front. From the front only the
+    plate can show: a plain black panel behind a dark screen, which barely
+    differs from the window's own background. Turned round, the lettering is in
+    front of its plate: yellow letters on a black plaque."""
     rows = []
     for line in LINES:
         glyphs = [GLYPHS[ch] for ch in line]
@@ -81,22 +90,20 @@ def model():
     rows = rows[:-1]
     width = max(len(r) for r in rows)
     verts, faces = [], []
-    normals = ["0 0 1", "0 0 -1", "1 0 0", "-1 0 0", "0 1 0", "0 -1 0"]
+
+    def rect(x0, y0, x1, y1, z, colour):
+        b = len(verts) + 1
+        for (x, y) in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            verts.append(f"v {x:g} {y:g} {z:g} {colour}")
+        faces.append(f"f {b}//1 {b + 1}//1 {b + 2}//1")
+        faces.append(f"f {b}//1 {b + 2}//1 {b + 3}//1")
+
     for y, row in enumerate(rows):
         top = len(rows) - y
         for m in re.finditer("1+", row):
-            x0 = m.start() - width / 2
-            x1 = m.end() - width / 2
-            b = len(verts) + 1
-            for (x, yy, z) in ((x0, top - 1, 0), (x1, top - 1, 0), (x1, top, 0), (x0, top, 0),
-                               (x0, top - 1, -DEPTH), (x1, top - 1, -DEPTH), (x1, top, -DEPTH), (x0, top, -DEPTH)):
-                verts.append(f"v {x:g} {yy:g} {z:g}")
-            for quad, n in (((0, 1, 2, 3), 1), ((5, 4, 7, 6), 2), ((1, 5, 6, 2), 3),
-                            ((4, 0, 3, 7), 4), ((3, 2, 6, 7), 5), ((4, 5, 1, 0), 6)):
-                a, c, d, e = (b + i for i in quad)
-                faces.append(f"f {a}//{n} {c}//{n} {d}//{n}")
-                faces.append(f"f {a}//{n} {d}//{n} {e}//{n}")
-    text = "o back\n" + "\n".join(verts) + "\n" + "\n".join(f"vn {n}" for n in normals) + "\n" + "\n".join(faces) + "\n"
+            rect(m.start() - width / 2, top - 1, m.end() - width / 2, top, 0, LETTERS)
+    rect(-width / 2 - MARGIN, -MARGIN, width / 2 + MARGIN, len(rows) + MARGIN, -PLATE_GAP, PLATE)
+    text = "o back\n" + "\n".join(verts) + "\nvn 0 0 1\n" + "\n".join(faces) + "\n"
     text += " " * (-len(text) % 3)                 # a whole number of base64 groups: no "=" padding
     return text.encode()
 
@@ -119,7 +126,7 @@ def place(cols, rows):
     w = max(10, int(cols * 0.8))
     h = max(4, rows // 2)
     return _apc(f"p;id={OBJECT_ID};row={rows // 2};col={cols // 2};w={w};h={h};"
-                f"color={COLOUR};brightness=1.4;depth={DEPTH_FIELD:g};pz={FORWARD:g};ry=180")
+                f"color=ffffff;brightness=1.4;depth={DEPTH_FIELD:g};pz={FORWARD:g};ry=180")
 
 
 _placed = None
