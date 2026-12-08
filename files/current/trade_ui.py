@@ -444,6 +444,11 @@ class TradePage:
             return
         self.incoming.put((channel, hello, validator))
 
+    def battle_invite_waiting(self):
+        """True if a battle invite has arrived and is waiting to be shown."""
+        with self.incoming.mutex:
+            return any(item[1].get("purpose") == "battle" for item in self.incoming.queue)
+
     def crossed_battle(self, channel, hello, validator):
         """Two trainers invited each other to battle at the same moment: one
         invite each way. Exactly one goes ahead - the one from the trainer whose
@@ -623,8 +628,14 @@ class TradePage:
                     return
                 # An older poketerm (before 1.1) can't battle: it hangs up on the invite.
                 # (Different battle rules between two newer ones say so themselves.)
-                why = str(e) if "different versions" in str(e) else (
-                    "If the other trainer has an older poketerm, they need 1.1 or newer to battle (poketerm --update).")
+                if "different versions" in str(e):
+                    why = str(e)
+                elif "stopped responding" in str(e):
+                    why = ("They didn't answer in time - they may be busy on another screen. "
+                           "Ask them to open the battle page, then try again.")
+                else:
+                    why = ("If the other trainer has an older poketerm, they need 1.1 or newer to battle "
+                           "(poketerm --update).")
                 self.flash(f"The battle couldn't start. {why}", RED)
                 self.view = "trainers"
                 device.clear()
@@ -799,10 +810,10 @@ class TradePage:
         size = None
         if self.mode == "battle":
             import battle_ui
-            size = battle_ui.choose_size()
+            size = battle_ui.choose_size(interrupt=self.battle_invite_waiting)
             device.clear()
             if not size:
-                self.view = "trainers"
+                self.view = "trainers"        # back, or an invite came in: it's shown next
                 return
         attempt = {"label": label, "cancelled": False, "fp": fp, "size": size}
         self.connecting, self.view, self.status = attempt, "connecting", ""

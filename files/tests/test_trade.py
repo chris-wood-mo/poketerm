@@ -590,7 +590,8 @@ print("{}")""")
         # 10b6. Battling a trainer nearby: invites both ways at once, and taking your time
         f = battle_invite_actions(self)
         self.check("network battles: when both trainers pick each other at once, one invite goes ahead at once "
-                   "(same pairing code); a slow team-size choice still reaches the other trainer", f.get("ok"), f)
+                   "(same pairing code); a slow team-size choice still reaches the other trainer; an invite "
+                   "arriving while you choose 3 or 6 is shown straight away", f.get("ok"), f)
 
         # 10b5. Switching generations from the list
         f = gen_switch_actions(self)
@@ -1169,6 +1170,17 @@ def battle_invite_actions(runner):
         found["slow"] = True
         B.mark(); B.send("n")
         A.wait(r"declined", 20)
+        # 3. Misty is still on "How many Pokemon each?" when Ash's invite arrives: it's shown to her at once
+        A.mark(); A.send(" "); A.send("\x1b[B"); A.wait(r"Trainers nearby", 30)
+        B.mark(); B.send("\x1b[B"); B.wait(r"Trainers nearby", 30)
+        dial(B, port_a)                                  # Misty picks Ash, then leaves it there
+        dial(A, port_b)
+        B.mark(); A.mark(); A.send("3")
+        B.wait(r"Ash wants to battle you, 3 against 3", 10)
+        A.wait(r"Waiting for Misty to accept", 10)
+        found["while_choosing"] = True
+        B.mark(); B.send("n")
+        A.wait(r"declined", 20)
         for T in (A, B):
             T.send("q")
     except (TimeoutError, OSError) as e:
@@ -1177,7 +1189,7 @@ def battle_invite_actions(runner):
         for T in (A, B):
             if T in Term.ALL:
                 T.close()
-    found["ok"] = bool(found.get("crossed_fast") and found.get("slow"))
+    found["ok"] = bool(found.get("crossed_fast") and found.get("slow") and found.get("while_choosing"))
     return found
 
 

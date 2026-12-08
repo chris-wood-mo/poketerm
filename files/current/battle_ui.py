@@ -1088,15 +1088,28 @@ def new_achievements():
 PRACTICE_NAMES = ["Red", "Blue", "Leaf", "Gary", "Joey", "Bill"]        # trainers from Kanto
 
 
-def choose_size():
+def choose_size(interrupt=None):
+    """3 or 6 Pokemon each (None: back). `interrupt`: checked while you choose -
+    when it returns True (another trainer's battle invite has arrived) the
+    screen gives way at once and this returns None."""
     import device
-    device.show([f"{YELLOW}{BOLD}{'BATTLE':^{WIDTH}}{RESET}", "", "How many Pokemon each?", "",
-                 f"  {BOLD}3{RESET}  A quick battle (3 against 3)",
-                 f"  {BOLD}6{RESET}  A full battle (6 against 6)"],
-                width=WIDTH, keys=[("3", "Three"), ("6", "Six"), ("b", "Back")], slots=("Battle", ""),
-                status="Battle", title="Battle")
+
+    def draw():
+        device.show([f"{YELLOW}{BOLD}{'BATTLE':^{WIDTH}}{RESET}", "", "How many Pokemon each?", "",
+                     f"  {BOLD}3{RESET}  A quick battle (3 against 3)",
+                     f"  {BOLD}6{RESET}  A full battle (6 against 6)"],
+                    width=WIDTH, keys=[("3", "Three"), ("6", "Six"), ("b", "Back")], slots=("Battle", ""),
+                    status="Battle", title="Battle")
+    draw()
     while True:
-        key = device.readkey()
+        key = device.readkey(timeout=0.2 if interrupt else None)
+        if key == device.TICK:
+            if interrupt():
+                return None
+            continue
+        if key is None:
+            draw()                          # the window was resized
+            continue
         if key in ("3", "6"):
             return int(key)
         if key in ("b", "q", "\x1b"):
