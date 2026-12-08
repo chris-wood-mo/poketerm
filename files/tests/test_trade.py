@@ -587,6 +587,11 @@ print("{}")""")
         self.check("full screen: every page (and the trade page) leaves nothing in the scroll history, quitting "
                    "gives the terminal back, and the mouse wheel neither closes pages nor shows ^[[A", f.get("ok"), f)
 
+        # 10b6. Battling a trainer nearby: invites both ways at once, and taking your time
+        f = battle_invite_actions(self)
+        self.check("network battles: when both trainers pick each other at once, one invite goes ahead at once "
+                   "(same pairing code); a slow team-size choice still reaches the other trainer", f.get("ok"), f)
+
         # 10b5. Switching generations from the list
         f = gen_switch_actions(self)
         self.check("Pokedex: 1-8 switch to that generation's Pokedex, and each remembers your place",
@@ -1096,6 +1101,83 @@ def gen_switch_actions(runner):
         if A in Term.ALL:
             A.close()
     found["ok"] = found.get("next") and found.get("no_g") and found.get("remembered") and found.get("direct")
+    return found
+
+
+def battle_invite_actions(runner):
+    """Battling a trainer nearby: (1) both pick each other at the same moment -
+    one invite goes ahead at once, the other trainer is asked to accept it; (2)
+    taking your time over "How many Pokemon each?" still gets the invite through."""
+    import re
+    found = {}
+    for who, name in (("ash", "Ash"), ("misty", "Misty")):
+        path = os.path.join(runner.app(who), "trainer.json")
+        data = json.load(open(path))
+        data["name"] = name
+        json.dump(data, open(path, "w"))
+
+    def open_battle_page(T):
+        T.wait(r"Page 1/"); T.mark(); T.send("b"); T.wait(r"Gyms & Elite Four")
+        T.mark(); T.send("1"); T.wait(r"Trainers nearby")
+        return T.wait(r"Your address: [0-9.]+:(\d+)").group(1)
+
+    def dial(T, port):
+        T.mark(); T.send("c"); T.wait(r"Connect by address")
+        T.send(f"127.0.0.1:{port}"); T.mark(); T.send("\r"); T.wait(r"How many Pokemon each")
+
+    def state(T):
+        text = T.text()                            # everything since the mark before choosing 3
+        code = re.search(r"Pairing code: (\d{3} \d{3})", text)
+        kind = "invite" if "wants to battle you" in text else "waiting" if "to accept" in text else None
+        return kind, code.group(1) if code else None
+
+    A, B = Term("Ash", runner.homes["ash"]), Term("Misty", runner.homes["misty"])
+    try:
+        # 1. Both pick each other at once
+        port_a, port_b = open_battle_page(A), open_battle_page(B)
+        dial(A, port_b); dial(B, port_a)
+        A.mark(); B.mark(); A.send("3"); B.send("3")
+        start, end = time.time(), time.time() + 20
+        while time.time() < end:
+            A.pump(0.2); B.pump(0.2)
+            sa, sb = state(A), state(B)
+            if sa[0] and sb[0] and sa[1] and sb[1]:
+                break
+        found["crossed"] = (sorted([str(sa[0]), str(sb[0])]) == ["invite", "waiting"] and sa[1] == sb[1],
+                            round(time.time() - start, 1), sa, sb)
+        if not found["crossed"][0]:
+            raise TimeoutError(f"after both chose 3: Ash {sa}, Misty {sb}")
+        found["crossed_fast"] = found["crossed"][0] and found["crossed"][1] < 8
+        inviter = B if sa[0] == "invite" else A
+        for T, (kind, _) in ((A, sa), (B, sb)):
+            if kind == "invite":
+                T.mark(); T.send("n")                   # decline: both go back to the trainers page
+        inviter.wait(r"declined the battle", 20)
+        for T in (A, B):
+            T.mark()
+        inviter.send(" ")                               # past "... declined the battle."
+        for T in (A, B):
+            T.send("\x1b[B")                            # a key: the page redraws
+            T.wait(r"Trainers nearby", 30)
+        # 2. Ash takes his time choosing how many (the other computer used to give up after 10 seconds)
+        A.pump(1.0); B.pump(1.0)
+        dial(A, port_b)
+        A.pump(12.0); B.pump(0.1)
+        A.mark(); B.mark(); A.send("6")
+        B.wait(r"Ash wants to battle you, 6 against 6", 20)
+        A.wait(r"Waiting for Misty to accept", 20)
+        found["slow"] = True
+        B.mark(); B.send("n")
+        A.wait(r"declined", 20)
+        for T in (A, B):
+            T.send("q")
+    except (TimeoutError, OSError) as e:
+        found["error"] = str(e); found["screens"] = (A.text()[-1200:], B.text()[-1200:])
+    finally:
+        for T in (A, B):
+            if T in Term.ALL:
+                T.close()
+    found["ok"] = bool(found.get("crossed_fast") and found.get("slow"))
     return found
 
 

@@ -335,7 +335,8 @@ class TradePage:
         self.kept = 0                        # Pokemon that can't be traded (♥ favourites, from trades)
         self.cursor = 0
         self.view = "trainers"               # trainers | address | connecting | session
-        self.connecting = None               # {"label", "cancelled"} while connecting
+        self.connecting = None               # {"label", "cancelled", "fp", "size"} while connecting
+        self.outgoing_battle = None          # {"fp", "channel", "crossed"} while our battle invite is being answered
         self.picking = None                  # {"item", "recs", "cursor"}: choosing which one to send
         self.connected = queue.Queue()       # (attempt, channel or error) from the connect thread
         self.peer_cursor = 0
@@ -439,7 +440,41 @@ class TradePage:
         if hello["purpose"] == "resolve":
             self.run_resolve(channel, hello, validator)
             return
+        if hello["purpose"] == "battle" and self.crossed_battle(channel, hello, validator):
+            return
         self.incoming.put((channel, hello, validator))
+
+    def crossed_battle(self, channel, hello, validator):
+        """Two trainers invited each other to battle at the same moment: one
+        invite each way. Exactly one goes ahead - the one from the trainer whose
+        identity fingerprint sorts first, the same answer on both computers - and
+        the other trainer joins it as the one invited. True if this incoming
+        invite was dealt with here (turned down, or taken over by our own invite)."""
+        theirs = channel.peer_fingerprint
+        ours = self.outgoing_battle
+        pending = self.connecting
+        inviting_them = (ours and ours.get("fp") == theirs) or \
+            (pending and not pending["cancelled"] and pending.get("size") and pending.get("fp") == theirs)
+        if not inviting_them:
+            return False
+        if self.identity.fingerprint < theirs:
+            # Ours goes ahead: turn theirs down. They join ours.
+            try:
+                channel.send(proto.message("bye", reason="You both invited each other: joining the other invite."))
+            except OSError:
+                pass
+            channel.close()
+            return True
+        # Theirs goes ahead: give up ours and join theirs as the one invited.
+        if ours and ours.get("fp") == theirs:
+            ours["crossed"] = (channel, hello, validator)
+            try:
+                ours["channel"].close(linger=0)            # our own invite stops waiting at once
+            except OSError:
+                pass
+            return True
+        pending["cancelled"] = True                        # still connecting: never send ours
+        return False                                       # and take theirs like any invite
 
     def run_resolve(self, channel, hello=None, validator=None):
         try:
@@ -569,26 +604,25 @@ class TradePage:
                     return True
         return changed
 
-    def play_battle(self, channel, role, hello=None, validator=None):
-        """Run a battle over this connection (it takes over the screen until it ends)."""
+    def play_battle(self, channel, role, hello=None, validator=None, size=None):
+        """Run a battle over this connection (it takes over the screen until it ends).
+        role "a": our invite (`size` already chosen); "b": theirs (`hello`)."""
         import battle_net
-        import battle_ui
-        size = None
-        if role == "a":
-            size = battle_ui.choose_size()
-            if not size:
-                channel.close(linger=0)
-                self.view = "trainers"
-                return
         session = battle_net.BattleSession(channel, self.identity, self.trainer["name"], role,
                                            size=size, first_hello=hello, validator=validator)
         try:
             try:
                 session.handshake()
             except (proto.ProtocolError, OSError, EOFError, ConnectionError) as e:
+                session.close()
+                crossed = self.take_crossed_battle(channel) if role == "a" else None
+                if crossed:
+                    # They invited us at the same moment and their invite goes ahead: join it
+                    their_channel, their_hello, their_validator = crossed
+                    self.play_battle(their_channel, "b", hello=their_hello, validator=their_validator)
+                    return
                 # An older poketerm (before 1.1) can't battle: it hangs up on the invite.
                 # (Different battle rules between two newer ones say so themselves.)
-                session.close()
                 why = str(e) if "different versions" in str(e) else (
                     "If the other trainer has an older poketerm, they need 1.1 or newer to battle (poketerm --update).")
                 self.flash(f"The battle couldn't start. {why}", RED)
@@ -602,8 +636,40 @@ class TradePage:
         except (OSError, EOFError, ConnectionError):
             session.close()
             self.flash("The connection to the other trainer dropped.", RED)
+        finally:
+            if role == "a" and self.outgoing_battle and self.outgoing_battle.get("channel") is channel:
+                self.outgoing_battle = None
         self.view = "trainers"
         device.clear()
+
+    def take_crossed_battle(self, channel):
+        """Our battle invite didn't get an answer: was it because the same trainer
+        invited us at the same moment, and theirs goes ahead? Then their invite
+        (channel, hello, validator), waiting to be joined; otherwise None."""
+        ours = self.outgoing_battle if self.outgoing_battle and self.outgoing_battle.get("channel") is channel else None
+        if not ours:
+            return None
+        deadline = time.monotonic() + 3           # theirs may still be on its way in
+        while time.monotonic() < deadline:
+            if ours.get("crossed"):
+                return ours["crossed"]
+            kept = []
+            found = None
+            while not self.incoming.empty():
+                item = self.incoming.get_nowait()
+                if (found is None and item[1].get("purpose") == "battle"
+                        and item[0].peer_fingerprint == ours.get("fp")):
+                    found = item
+                else:
+                    kept.append(item)
+            for item in kept:
+                self.incoming.put(item)
+            if found:
+                return found
+            if self.identity.fingerprint < (ours.get("fp") or ""):
+                return None                       # ours would have gone ahead: a real failure
+            time.sleep(0.1)
+        return None
 
     def finish_trade(self, result):
         try:
@@ -727,8 +793,18 @@ class TradePage:
         """Invite a trainer. Both of you choose your Pokemon once they accept.
 
         Connecting happens in the background, so the screen stays responsive
-        (and q/x leave at once) even if the other computer doesn't answer."""
-        attempt = {"label": label, "cancelled": False}
+        (and q/x leave at once) even if the other computer doesn't answer.
+        A battle asks how many Pokemon first, so the invite goes out the moment
+        the connection opens (the other computer only waits a few seconds for it)."""
+        size = None
+        if self.mode == "battle":
+            import battle_ui
+            size = battle_ui.choose_size()
+            device.clear()
+            if not size:
+                self.view = "trainers"
+                return
+        attempt = {"label": label, "cancelled": False, "fp": fp, "size": size}
         self.connecting, self.view, self.status = attempt, "connecting", ""
 
         def work():
@@ -764,7 +840,8 @@ class TradePage:
                 self.flash(self.connect_problem(attempt["label"], result), RED)
                 continue
             if self.mode == "battle":
-                self.play_battle(result, "a")
+                self.outgoing_battle = {"fp": result.peer_fingerprint, "channel": result, "crossed": None}
+                self.play_battle(result, "a", size=attempt.get("size"))
                 continue
             self.session = proto.TradeSession(result, self.identity, self.trainer["name"], "a")
             self.cursor = 0
@@ -942,7 +1019,7 @@ class TradePage:
         if self.mode == "battle":                  # battles have no daily limit (only trades do): your record
             import battle_record
             r = battle_record.record()
-            trades = f"{YELLOW}Record vs trainers:{RESET} {GREEN}{r['wins']} won{RESET} · {r['losses']} lost"
+            trades = f"{YELLOW}Record vs trainers:{RESET} {GREEN}{r['wins']} win{'' if r['wins'] == 1 else 's'}{RESET} · {r['losses']} lost"
         else:
             left = self.journal_info()[0]
             colour = GREEN if left else RED
