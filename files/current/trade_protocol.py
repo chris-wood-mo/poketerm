@@ -125,10 +125,91 @@ def _details(v):
     return v
 
 
+def _team(v):
+    """A battle team as the other trainer sent it: 3 or 6 Pokemon, each with only
+    the fields a battle needs, every one checked. (battle.py checks the moves
+    against what the Pokemon can really know at its level.)"""
+    import collection
+    if not isinstance(v, list) or len(v) not in (3, 6) or len(canonical(v)) > 8192:
+        _bad()
+    out = []
+    for p in v:
+        if not isinstance(p, dict) or not set(p) <= {"name", "shiny", "nickname", "nature", "exp", "moves", "ivs", "obey",
+                                                     "ability", "gender", "held", "evs", "friendship"}:
+            _bad()
+        if not store.is_valid_pokemon(p.get("name")) or not isinstance(p.get("shiny", False), bool):
+            _bad()
+        exp = p.get("exp", 0)
+        if not isinstance(exp, int) or isinstance(exp, bool) or not 0 <= exp <= collection.MAX_EXP:
+            _bad()
+        moves = p.get("moves")
+        if moves is not None and not (isinstance(moves, list) and 1 <= len(moves) <= 4
+                                      and all(isinstance(m, str) and collection.MOVE_RE.match(m) for m in moves)):
+            _bad()
+        ivs = p.get("ivs")
+        if ivs is not None and not (isinstance(ivs, dict) and len(ivs) == 6 and all(
+                isinstance(k, str) and isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 31
+                for k, n in ivs.items())):
+            _bad()
+        obey = p.get("obey", 100)
+        if not isinstance(obey, int) or isinstance(obey, bool) or not 1 <= obey <= 100:
+            _bad()
+        extra = _battle_extras(p)
+        out.append({"name": p["name"], "shiny": bool(p.get("shiny")), "ivs": dict(ivs) if ivs else None, "obey": obey,
+                    **extra,
+                    "nickname": collection.clean_nickname(p.get("nickname")),
+                    "nature": p.get("nature") if p.get("nature") in collection.NATURES else None,
+                    "exp": exp, "moves": list(moves) if moves else None})
+    return out
+
+
+def _battle_extras(p):
+    """A battle Pokemon's ability, gender, held item, EVs and friendship, checked
+    against its species (only abilities it can really have, a gender it can
+    be, an item that can be held, EVs within the games' limits)."""
+    import collection
+    import items
+    sp = collection._species(p["name"])
+    out = {}
+    ability = p.get("ability")
+    if ability is not None and (not isinstance(ability, str) or ability not in (sp.get("abilities") or [])):
+        _bad()
+    gender = p.get("gender")
+    rate = sp.get("gender_rate", -1)
+    allowed = {None} if rate == -1 else {"male"} if rate == 0 else {"female"} if rate == 8 else {"male", "female"}
+    if gender is not None and gender not in allowed:       # (None: a record from before genders)
+        _bad()
+    held = p.get("held")
+    if held is not None and items.kind(held) != "held":
+        _bad()
+    evs = p.get("evs")
+    if evs is not None and (not isinstance(evs, dict) or collection.clean_evs(evs) != evs):
+        _bad()
+    friendship = p.get("friendship")
+    if friendship is not None and not (isinstance(friendship, int) and not isinstance(friendship, bool)
+                                       and 0 <= friendship <= collection.MAX_FRIENDSHIP):
+        _bad()
+    for key, value in (("ability", ability), ("gender", gender), ("held", held), ("evs", evs),
+                       ("friendship", friendship)):
+        if value is not None:
+            out[key] = value
+    return out
+
+
+def _choice(v):
+    """A battle choice: a move (-1 = Struggle), a switch, an item (item * 10 + team slot), or none."""
+    if not (isinstance(v, list) and len(v) == 2 and v[0] in ("move", "switch", "none", "item")
+            and isinstance(v[1], int) and not isinstance(v[1], bool)
+            and (0 <= v[1] < 1000 if v[0] == "item" else -1 <= v[1] <= 5)):
+        _bad()
+    return [v[0], v[1]]
+
+
 SCHEMAS = {
-    "hello":    {"name": _str(64), "purpose": lambda v: v if v in ("trade", "resolve") else _bad(),
+    "hello":    {"name": _str(64), "purpose": lambda v: v if v in ("trade", "resolve", "battle") else _bad(),
                  "commit": _hex64, "nonce": _nonce, "trades_left": _int(0, store.DAILY_LIMIT),
-                 "offer": _opt_pokemon},
+                 "offer": _opt_pokemon, "size": lambda v: v if v in (3, 6) else _bad(),
+                 "engine": _int(1, 10000)},
     "reveal":   {"nonce": _nonce},
     "answer":   {"accept": _bool, "reason": _str(80)},
     "offer":    {"pokemon": _opt_pokemon, "details": _details},
@@ -138,8 +219,16 @@ SCHEMAS = {
     "abort":    {"trade_id": lambda v: v if v == "" or HEX64.match(str(v)) else _bad(), "reason": _str(120)},
     "resolve":  {"trade_id": _hex64, "state": _state},
     "bye":      {"reason": _str(80)},
+    # Battles (battle_net.py): teams and each turn's choices are sealed (commit)
+    # before they're revealed, so neither trainer can react to the other's.
+    "team_commit": {"commit": _hex64},
+    "team":        {"team": _team, "salt": _nonce},
+    "turn_commit": {"turn": _int(0, 100000), "commit": _hex64},
+    "turn":        {"turn": _int(0, 100000), "choice": _choice, "salt": _nonce},
+    "check":       {"turn": _int(0, 100000), "hash": _hex64},
+    "forfeit":     {"reason": _str(80)},
 }
-OPTIONAL = {"hello": {"commit", "nonce", "offer"}, "offer": {"details"}}
+OPTIONAL = {"hello": {"commit", "nonce", "offer", "size", "engine"}, "offer": {"details"}}
 
 
 class Validator:
@@ -508,7 +597,8 @@ class TradeSession:
         store.remember_trainer(self.peer_fp, self.peer_name)
         self.committed = True
         self.phase = "done"
-        self.result = {"gave": self.my_offer, "got": self.peer_offer, "peer": self.peer_name}
+        self.result = {"gave": self.my_offer, "got": self.peer_offer, "peer": self.peer_name,
+                       "trade_id": self.terms["trade_id"]}
         try:
             self._send("done", trade_id=self.terms["trade_id"])
         except OSError:

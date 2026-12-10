@@ -60,7 +60,16 @@ FILES = [
     ("trade/identity.crt", "trade/identity.crt", 0o644),
     ("trade/trades.log", "trade/trades.log", 0o600),
     ("trade/known_trainers.json", "trade/known_trainers.json", 0o600),
+    # 1.1: battles (your gym badges come from this record), the Elite Four,
+    # the Hall of Fame, your bag (items and candy) and the daily challenges
+    ("battles.log", "battles.log", 0o644),
+    ("elite.json", "elite.json", 0o644),
+    ("hall_of_fame.json", "hall_of_fame.json", 0o644),
+    ("bag.json", "bag.json", 0o644),
+    ("daily.json", "daily.json", 0o644),
 ]
+JSON_PARTS = [("bag.json", dict, "bag"), ("elite.json", dict, "Elite Four progress"),
+              ("daily.json", dict, "daily challenges"), ("hall_of_fame.json", list, "Hall of Fame")]
 ALLOWED = {f[0] for f in FILES} | {"manifest.json"}
 
 
@@ -230,6 +239,18 @@ def _check_identity(key_pem, cert_pem):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _battles(files):
+    """The battle record's entries (one JSON object a line). Raises ValueError if damaged."""
+    out = []
+    for line in files.get("battles.log", b"").decode().splitlines():
+        if line.strip():
+            entry = json.loads(line)
+            if not isinstance(entry, dict):
+                raise ValueError("not an entry")
+            out.append(entry)
+    return out
+
+
 def _summary(files):
     """What a set of files holds, in a few plain words."""
     out = {"trainer": None, "level": None, "pokemon": 0, "species": 0, "shiny": 0, "trades": 0, "identity": False}
@@ -250,6 +271,11 @@ def _summary(files):
     except (TransferError, UnicodeDecodeError):
         pass
     out["identity"] = "trade/identity.key" in files
+    try:                                           # gym badges: the gyms beaten in order (as gyms.py counts them)
+        won = {b.get("gym") for b in _battles(files) if b.get("kind") == "gym" and b.get("won")}
+        out["badges"] = next(n for n in range(9) if n not in won or n == 8)
+    except (ValueError, UnicodeDecodeError):
+        out["badges"] = 0
     return out
 
 
@@ -258,7 +284,8 @@ def _describe(s):
     lvl = f", Lv {s['level']}" if s["level"] else ""
     shiny = f", {s['shiny']} shiny" if s["shiny"] else ""
     trades = f", {s['trades']} trade{'s' if s['trades'] != 1 else ''}" if s["trades"] else ""
-    return f"{who}{lvl}: {s['pokemon']} Pokemon ({s['species']} species{shiny}){trades}"
+    badges = f", {s['badges']} badge{'s' if s['badges'] != 1 else ''}" if s.get("badges") else ""
+    return f"{who}{lvl}: {s['pokemon']} Pokemon ({s['species']} species{shiny}){trades}{badges}"
 
 
 def _validate(files):
@@ -289,6 +316,17 @@ def _validate(files):
             files.get(name, b"").decode()
         except UnicodeDecodeError:
             raise TransferError(f"The {name} in that file is damaged.")
+    for name, kind, what in JSON_PARTS:
+        if name in files:
+            try:
+                if not isinstance(json.loads(files[name]), kind):
+                    raise ValueError
+            except ValueError:
+                raise TransferError(f"The {what} in that file is damaged.")
+    try:
+        _battles(files)
+    except (ValueError, UnicodeDecodeError):
+        raise TransferError("The battle record in that file is damaged.")
     has_key, has_cert = "trade/identity.key" in files, "trade/identity.crt" in files
     if has_key != has_cert:
         raise TransferError("The trading identity in that file is incomplete.")
@@ -410,7 +448,7 @@ def export(dest=None, version="unknown"):
         raise TransferError(f"{path} already exists. Choose another name: poketerm --export FILE")
     except OSError as e:
         raise TransferError(f"Couldn't save to {path} ({e.strerror}).")
-    print(f"\n✔ Saved {path} ({max(1, len(blob) // 1024)} KB)")
+    print(f"\n✓ Saved {path} ({max(1, len(blob) // 1024)} KB)")
     print("\nOn your new computer: install poketerm, copy this file over, then run")
     print(f"    poketerm --import {path.name}")
     if summary["identity"]:
@@ -485,7 +523,7 @@ def import_(source, assume_yes=False):
         collection.reconcile()
     except Exception:
         pass                          # the stories catch up on the next catch anyway
-    print(f"\n✔ Imported. Welcome back, {incoming['trainer'] or 'trainer'}!")
+    print(f"\n✓ Imported. Welcome back, {incoming['trainer'] or 'trainer'}!")
     if backup:
         print(f"  This computer's previous progress is saved in {backup}")
     print("  Open the Pokedex with: pokedex")
@@ -530,7 +568,7 @@ def main(argv):
         else:
             raise TransferError("Usage: poketerm --export [FILE]  |  poketerm --import FILE [--yes]")
     except (TransferError, store.TradeError) as e:
-        print(f"✖ {e}", file=sys.stderr)
+        print(f"✗ {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("\nCancelled - nothing was changed.", file=sys.stderr)

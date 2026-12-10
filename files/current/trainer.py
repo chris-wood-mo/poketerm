@@ -6,7 +6,6 @@ import re
 import os
 import fcntl
 import readchar
-import urllib.request
 import json
 import pokedex
 from pathlib import Path
@@ -118,10 +117,17 @@ def choose_from_list(title, options, header=()):
                                slots=("Setup", ""), max_len=3, allowed=str.isdigit).strip()
         if choice.isdigit() and 1 <= int(choice) <= len(options):
             return options[int(choice) - 1]
-        error = f"✖ Type a number from 1 to {len(options)}."
+        error = f"✗ Type a number from 1 to {len(options)}."
 
 def get_pokemon_color_code(pokemon_name: str) -> int:
     name = normalize_name(pokemon_name)
+    try:                                          # the bundled species data first: no file per Pokemon
+        import battle
+        colour = battle.colour_of(name)
+        if colour:
+            return COLOR_MAP.get(colour, 15)
+    except Exception:
+        pass
     cache_path = Path.home() / f".local/share/poketerm/cache/api_data/{name}.json"
     
     data = {}
@@ -136,6 +142,7 @@ def get_pokemon_color_code(pokemon_name: str) -> int:
 
     try:
         url = f"https://pokeapi.co/api/v2/pokemon-species/{name}"
+        import urllib.request              # only here: loading it takes ~20 ms on every catch otherwise
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
         
         with urllib.request.urlopen(req, timeout=5) as response:
@@ -329,7 +336,7 @@ def choose_favourite_pokemon(max_dex, all_pokemon_list):
                  f"• Or a National Dex number (1-{max_dex})", "• No duplicates", ""]
         for i, dex in enumerate(favourites, 1):
             name = next(n for d, n in all_pokemon_list if d == dex)
-            lines.append(f"  {GREEN}✔{RESET} {i}) #{dex:03d} {name.title()}")
+            lines.append(f"  {GREEN}✓{RESET} {i}) #{dex:03d} {name.title()}")
         if note:
             lines += ["", note]
         raw = device.prompt(lines, f"Favourite {len(favourites)+1}/6:", info=SETUP_INFO,
@@ -344,19 +351,19 @@ def choose_favourite_pokemon(max_dex, all_pokemon_list):
         elif raw.isdigit():
             dex = int(raw)
             if dex < 1 or dex > max_dex:
-                note = f"{RED}✖ Dex number must be between 1 and {max_dex}{RESET}"
+                note = f"{RED}✗ Dex number must be between 1 and {max_dex}{RESET}"
                 continue
         else:
-            note = f"{RED}✖ Unknown Pokemon name{RESET}"
+            note = f"{RED}✗ Unknown Pokemon name{RESET}"
             continue
 
         if dex in favourites:
-            note = f"{RED}✖ Pokemon already selected{RESET}"
+            note = f"{RED}✗ Pokemon already selected{RESET}"
             continue
 
         favourites.append(dex)
         name = next(n for d, n in all_pokemon_list if d == dex)
-        note = f"{GREEN}✔ Added #{dex} {name.title()}{RESET}"
+        note = f"{GREEN}✓ Added #{dex} {name.title()}{RESET}"
 
     return favourites
 
@@ -372,7 +379,7 @@ def create_trainer_profile(editing=False):
         lines = header + ["What's your name?"] + (["", f"{RED}{error}{RESET}"] if error else [])
         name = device.prompt(lines, "Trainer name (letters only):", info=SETUP_INFO,
                              slots=("Setup", ""), max_len=12).strip().title()
-        error = "✖ Letters only, up to 12 of them."
+        error = "✗ Letters only, up to 12 of them."
 
     regions = list(HOME_TOWNS.keys())
     region = choose_from_list("Choose your home region", regions)
@@ -512,7 +519,40 @@ def render_trainer_profile(gen_progress):
             field("XP", f"{bar(current_xp, next_lvl_req, width=14)} {current_xp:,}/{next_lvl_req:,}"),
             field("Lifetime XP", f"{lifetime_xp:,}"),
             field("Rank", rank),
+            "",
+            *badge_case(),
         ]
+
+    def badge_case():
+        """The Trainer Card's badges: Kanto's eight in their colours, empty slots
+        for the ones still to win, and the Champion title once you've beaten the
+        Elite Four."""
+        try:
+            import gyms
+            import hall_of_fame
+            won, beaten = len(gyms.badges()), gyms.beaten()
+            names = [b.replace(" Badge", "") for _, _, _, b, _, _ in gyms.LEADERS[:gyms.GYM_COUNT]]
+            champion, inducted = gyms.titles() > 0, len(hall_of_fame.entries())
+        except Exception:
+            names, won, champion, inducted = [], 0, False, 0
+        if not names:
+            return []
+        colours = [250, 39, 214, 177, 205, 220, 196, 71]   # Boulder grey ... Earth green, as in the games
+        cells = [(f"\033[38;5;{c}m●{RESET} {n:<7}" if i < won else f"{GREY}○ {n:<7}{RESET}")
+                 for i, (n, c) in enumerate(zip(names, colours))]
+        # The Elite Four, in the order you face them, each in their type's colour.
+        elite = gyms.LEADERS[gyms.GYM_COUNT:]
+        elite_won = max(0, min(len(elite), beaten - gyms.GYM_COUNT))
+        type_colour = {"ice": 116, "fighting": 160, "ghost": 97, "dragon": 57}
+        four = [(f"\033[38;5;{type_colour.get(kind, 250)}m●{RESET} {leader:<7}" if i < elite_won
+                 else f"{GREY}○ {leader:<7}{RESET}")
+                for i, (_, leader, kind, _, _, _) in enumerate(elite)]
+        times = gyms.titles()
+        title = (f"{YELLOW}★ Champion{RESET}" + (f" {YELLOW}{BOLD}×{times}{RESET}" if times > 1 else "")
+                 + f"  {GREY}Hall of Fame: {inducted}{RESET}" if times
+                 else f"{GREY}Champion: beat the Elite Four{RESET}")
+        return [heading(f"BADGES  {won}/8"), "  " + "  ".join(cells[:4]), "  " + "  ".join(cells[4:]), "",
+                heading(f"ELITE FOUR  {elite_won}/{len(elite)}"), "  " + "  ".join(four), "", "  " + title]
 
     def section_streaks():
         today = date.today()
@@ -525,7 +565,7 @@ def render_trainer_profile(gen_progress):
         current = streak_current if alive else 0
         caught_today = daily_catch_count if trainer.get("daily_catch", {}).get("date") == today.isoformat() else 0
         if last == today:
-            note = f"{GREEN}✔ Streak safe today - see you tomorrow!{RESET}"
+            note = f"{GREEN}✓ Streak safe today - see you tomorrow!{RESET}"
         elif alive:
             note = f"{YELLOW}Catch one today to make it {current + 1} days.{RESET}"
         else:
@@ -565,8 +605,8 @@ def render_trainer_profile(gen_progress):
             caught, total = gen_progress[gen]
             done = caught == total and total > 0
             colour = GREEN if done else YELLOW if caught > 0 else RED
-            rows.append(f"Gen {gen}  {bar(caught, total, width=18)} {colour}{caught:>3}/{total}{' ✔' if done else ''}{RESET}")
-        return rows + ["", f"{GREY}Completed generations: 1 in 10 shiny.{RESET}"]
+            rows.append(f"Gen {gen}  {bar(caught, total, width=18)} {colour}{caught:>3}/{total}{' ✓' if done else ''}{RESET}")
+        return rows + ["", f"{GREY}Completed generations: 1 in 50 shiny.{RESET}"]
 
     def favourite_types(name):
         try:
@@ -586,7 +626,35 @@ def render_trainer_profile(gen_progress):
             rows.append(f"  {BOLD}{i}{RESET}  {swatch} {label:<12} {GREY}#{dex:03d}{RESET}  {favourite_types(name)}")
         return rows + ["", f"{GREY}Press 1-{len(favourites)} to see one, normal and shiny.{RESET}"]
 
-    tabs = [("Profile", section_profile), ("Streaks", section_streaks),
+    daily_status = {}
+
+    def section_daily():
+        """Today's daily challenges (the same as the Daily page: press d in the Pokedex)."""
+        if not daily_status:
+            try:
+                import daily
+                new, xp, _ = daily.claim()            # e.g. a battle won since your last catch
+                daily_status.update(daily.status(), new=new, xp=xp)
+            except Exception:
+                daily_status["items"] = []
+        st = daily_status
+        if not st.get("items"):
+            return [f"{GREY}Daily challenges aren't available right now.{RESET}"]
+        rows = [heading("TODAY'S CHALLENGES")]
+        for c in st["items"]:
+            filled = round(14 * c["done"] / c["target"])
+            gauge = f"\033[38;5;71m{'▆' * filled}\033[38;5;238m{'▆' * (14 - filled)}{RESET}"
+            mark = f"{GREEN}✓{RESET}" if c["claimed"] else " "
+            rows += ["", f"{mark} {c['text']}", f"  {gauge} {c['done']}/{c['target']}  {GREY}+{c['xp']} XP{RESET}"]
+        done = sum(c["claimed"] for c in st["items"])
+        rows += ["", f"{GREY}{done}/3 done. All three: +100 XP more.{RESET}"]
+        if st.get("new"):
+            rows += [f"{GREEN}✓ Done: {', '.join(st['new'])}! +{st['xp']} XP{RESET}"[:W + 20]]
+        if st.get("problem"):
+            rows += [f"{RED}{st['problem'][:W]}{RESET}"]
+        return rows
+
+    tabs = [("Profile", section_profile), ("Streaks", section_streaks), ("Daily", section_daily),
             ("Pokedex", section_completion), ("Favourites", section_favourites)]
     tab = 0
     should_redraw = True
@@ -613,6 +681,8 @@ def render_trainer_profile(gen_progress):
                 "Pokedex": [f"{BOLD}POKEDEX{RESET}", "", "How much of each", "generation you've caught."],
                 "Favourites": [f"{BOLD}FAVOURITES{RESET}", "", "Your six favourite", "Pokemon. Press 1-6 to",
                                "see one, normal and", "shiny."],
+                "Daily": [f"{BOLD}DAILY CHALLENGES{RESET}", "", "Three new challenges", "every day, for bonus",
+                          "XP. Rewards arrive by", "themselves after a", "catch, or here."],
             }
             info = infos[title] + [""] * (max(len(v) for v in infos.values()) - len(infos[title]))
             device.show(lines, width=W, info=info,

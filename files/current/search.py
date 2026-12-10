@@ -37,8 +37,9 @@ def squash(text):
 
 
 def rank(entries, query):
-    """`entries` matching `query`, best first. Each entry is a dict with at least
-    "name" (e.g. "mr-mime") and "no" (National Dex number)."""
+    """`entries` matching `query`, best first; equally good matches stay in the
+    order given. Each entry is a dict with at least "name" (e.g. "mr-mime") and
+    "no" (National Dex number)."""
     q = query.strip().lower()
     if not q:
         return list(entries)
@@ -51,7 +52,7 @@ def rank(entries, query):
     if not sq:
         return []
     scored = []
-    for e in entries:
+    for order, e in enumerate(entries):
         name = e["name"]
         flat = squash(name)
         words = re.split(r"[-\s.']", name.lower())
@@ -65,12 +66,14 @@ def rank(entries, query):
             score = 3
         else:
             continue
-        scored.append((score, e.get("no", 0), e.get("shiny", False), e))
-    scored.sort(key=lambda t: t[:3])
-    return [t[3] for t in scored]
+        scored.append((score, order, e))
+    # Equally good matches keep the list's own order (Pokedex order, or the
+    # team picker's highest-level-first).
+    scored.sort(key=lambda t: t[:2])
+    return [t[2] for t in scored]
 
 
-def search(entries, title, describe, width=44, info=None, slots=("Search", ""), status="Search"):
+def search(entries, title, describe, width=46, info=None, slots=("Search", ""), status="Search"):
     """Show the search screen on the device and return the chosen entry, or None.
 
     entries  - what can be found (dicts with "name" and "no")
@@ -80,6 +83,8 @@ def search(entries, title, describe, width=44, info=None, slots=("Search", ""), 
     import textwrap
     query, cursor = "", 0
     full_width = width
+    info = info or [f"{BOLD}SEARCH{RESET}", "", "Type a name or a", "Pokedex number.", "",
+                    "Spaces and capitals", "don't matter."]
     while True:
         width = max(20, min(full_width, device.available_width()))   # a narrow window: a narrow screen
         results = rank(entries, query)
@@ -87,7 +92,8 @@ def search(entries, title, describe, width=44, info=None, slots=("Search", ""), 
                   f"{BOLD}Search:{RESET} {query}{INVERT} {RESET}",
                   f"{GREY}{'─' * width}{RESET}"]
         keys = [("a-z", "Type"), ("↑↓", "Move"), ("⏎", "Go"), ("Esc", "Cancel")]
-        room = max(3, min(12, device.fit_rows(width, info or [], keys) - len(header) - 1))
+        hint = 0 if query and results else 1                         # the "Type a name..." or "No Pokemon match" line
+        room = max(3, device.page_rows(info, keys) - len(header) - 1 - hint)   # results fill the screen
         cursor = max(0, min(cursor, len(results) - 1))
         top = max(0, min(cursor - room // 2, len(results) - room))
         lines = list(header)
@@ -109,8 +115,7 @@ def search(entries, title, describe, width=44, info=None, slots=("Search", ""), 
         if len(results) > top + room:
             lines.append(f"{GREY}  ...and {len(results) - top - room} more{RESET}")
         device.show(lines, width=width, keys=keys, slots=(slots[0], f"{len(results)} found" if query else slots[1]),
-                    info=info or [f"{BOLD}SEARCH{RESET}", "", "Type a name or a", "Pokedex number.", "",
-                                  "Spaces and capitals", "don't matter."],
+                    info=info,
                     lights=(True, False, bool(results and query)), status=status, title=title)
         key = device.readkey()
         if key is None:

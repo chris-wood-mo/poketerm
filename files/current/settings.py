@@ -16,7 +16,9 @@ DEFAULTS = {
     "generations": ALL_GENERATIONS,
     "system_details": True,
     "animations": True,
+    "shiny_sparkle": True,
     "update_check": True,
+    "colourblind": False,
 }
 HEADER = ("# poketerm settings. Change them in the Pokedex: open it with `pokedex` and press s.\n"
           "# Changes apply from the next terminal you open.\n")
@@ -34,7 +36,7 @@ def load():
         key, raw = key.strip(), raw.strip()
         if key == "generations" and re.fullmatch(r"[1-8](,[1-8])*", raw):
             values["generations"] = sorted({int(g) for g in raw.split(",")})
-        elif key in ("system_details", "animations", "update_check") and raw in ("on", "off"):
+        elif key in ("system_details", "animations", "shiny_sparkle", "update_check", "colourblind") and raw in ("on", "off"):
             values[key] = raw == "on"
     return values
 
@@ -46,7 +48,9 @@ def save(values):
         f"generations={','.join(str(g) for g in gens)}\n",
         f"system_details={'on' if values.get('system_details', True) else 'off'}\n",
         f"animations={'on' if values.get('animations', True) else 'off'}\n",
+        f"shiny_sparkle={'on' if values.get('shiny_sparkle', True) else 'off'}\n",
         f"update_check={'on' if values.get('update_check', True) else 'off'}\n",
+        f"colourblind={'on' if values.get('colourblind', False) else 'off'}\n",
     ])
     FILE.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(FILE.parent), prefix=".settings.")

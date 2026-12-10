@@ -40,15 +40,29 @@ from pathlib import Path
 # puts in poketerm's own Python. Without it (poketerm running on a system
 # Python) the `openssl` command does the same job. Both make standard ECDSA
 # P-256 keys and DER signatures, so trainers using either can trade together.
-try:
-    from cryptography import x509
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.x509.oid import NameOID
-    HAVE_CRYPTOGRAPHY = True
-except ImportError:
-    HAVE_CRYPTOGRAPHY = False
+# Loading it takes ~40 ms, which catching and opening the Pokedex shouldn't pay
+# for, so it's only loaded the first time a key, certificate or signature is needed.
+import importlib.util
+HAVE_CRYPTOGRAPHY = importlib.util.find_spec("cryptography") is not None
+x509 = InvalidSignature = hashes = serialization = ec = NameOID = None
+
+
+def _load_crypto():
+    """True once cryptography is loaded (False without it: openssl is used instead)."""
+    global HAVE_CRYPTOGRAPHY, x509, InvalidSignature, hashes, serialization, ec, NameOID
+    if x509 is not None or not HAVE_CRYPTOGRAPHY:
+        return HAVE_CRYPTOGRAPHY
+    try:
+        from cryptography import x509 as _x509
+        from cryptography.exceptions import InvalidSignature as _invalid
+        from cryptography.hazmat.primitives import hashes as _hashes, serialization as _serialization
+        from cryptography.hazmat.primitives.asymmetric import ec as _ec
+        from cryptography.x509.oid import NameOID as _name_oid
+    except ImportError:
+        HAVE_CRYPTOGRAPHY = False
+        return False
+    x509, InvalidSignature, hashes, serialization, ec, NameOID = _x509, _invalid, _hashes, _serialization, _ec, _name_oid
+    return True
 
 APP_DIR = Path.home() / ".local/share/poketerm"
 POKEDEX_FILE = APP_DIR / "pokedex.txt"
@@ -184,7 +198,7 @@ def load_identity():
 
 
 def _create_identity():
-    if HAVE_CRYPTOGRAPHY:
+    if _load_crypto():
         _create_identity_cryptography()
     else:
         _create_identity_openssl()
@@ -243,7 +257,7 @@ _key_cache = {}
 
 def sign(identity, data):
     """ECDSA-SHA256 signature of `data` with this trainer's key (base64, DER)."""
-    if HAVE_CRYPTOGRAPHY:
+    if _load_crypto():
         try:
             key = _key_cache.get(identity.key_path)
             if key is None:
@@ -272,7 +286,7 @@ def verify(cert_pem, data, signature_b64):
         return False
     if not sig or len(sig) > 512:
         return False
-    if HAVE_CRYPTOGRAPHY:
+    if _load_crypto():
         try:
             public = x509.load_pem_x509_certificate(cert_pem.encode()).public_key()
             if not isinstance(public, ec.EllipticCurvePublicKey):

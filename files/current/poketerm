@@ -3,6 +3,7 @@
 export POKETERM_RUNNING=1
 POKETERM_PATH="$HOME/.local/share/poketerm"
 # poketerm's own Python (see install.sh), or the system one where it isn't installed.
+zmodload zsh/datetime 2>/dev/null       # $EPOCHSECONDS and strftime: the time without starting date
 POKETERM_PYTHON="$HOME/.local/share/poketerm-python/bin/python3"
 [[ -x "$POKETERM_PYTHON" ]] || POKETERM_PYTHON=python3
 POKEDEX_FILE="$HOME/.local/share/poketerm/pokedex.txt"
@@ -18,12 +19,14 @@ GEN_COLLECTION="$GEN_COLLECTION_DEFAULT"
 SET_GENERATIONS=""
 SET_SYSTEM_DETAILS=on
 SET_UPDATE_CHECK=on
+SET_SHINY_SPARKLE=on
 if [[ -r "$POKETERM_PATH/settings.conf" ]]; then
     while IFS='=' read -r _key _value; do
         case "$_key" in
             generations)    [[ "$_value" =~ ^[1-8](,[1-8])*$ ]] && SET_GENERATIONS="$_value" ;;
             system_details) [[ "$_value" == off ]] && SET_SYSTEM_DETAILS=off ;;
             update_check)   [[ "$_value" == off ]] && SET_UPDATE_CHECK=off ;;
+            shiny_sparkle)  [[ "$_value" == off ]] && SET_SHINY_SPARKLE=off ;;
         esac
     done < "$POKETERM_PATH/settings.conf"
 fi
@@ -52,7 +55,7 @@ pokedex_unlock() {
 }
 
 # === MAKE POKEDEX FILE IF IT DOESNT EXIST ===
-mkdir -p "$(dirname "$POKEDEX_FILE")"
+[[ -d "${POKEDEX_FILE:h}" ]] || mkdir -p "${POKEDEX_FILE:h}"
 if [[ ! -e "$POKEDEX_FILE" ]]; then
     # A missing pokedex (first run, or the user deleted it) starts fresh. Drop
     # any old checksum so it isn't mistaken for tampering and lock the user out.
@@ -298,15 +301,55 @@ if (( ${#candidates} == 0 )); then
     command rm -f -- "$FETCH_OUT_FILE" "$FETCH_CFG_FILE"
     return 1
 fi
-base_name="${candidates[RANDOM % ${#candidates} + 1]}"
+# How likely each Pokemon is to turn up, as in the games: evolved forms are
+# rarer in the wild than first forms, and legendaries and mythicals rarer still.
+# Weights (for every generation): first form 120, second form 30 (1/4), third
+# form 10 (1/12), legendary 6 (1/20), mythical 2 (1/60). From PokeAPI
+# (tools/build_battle_data.py -> gen_files/rarity.txt). Without the list, all equal.
+typeset -A _rarity
+if [[ -r "$GEN_DIR/rarity.txt" ]]; then
+    # "name kind" on each line, read in one go (a line-by-line loop is much slower)
+    _rarity_pairs=(${=${(f)"$(<"$GEN_DIR/rarity.txt")"}})
+    (( ${#_rarity_pairs} % 2 == 0 )) && _rarity=("${_rarity_pairs[@]}")
+    unset _rarity_pairs
+fi
+typeset -A _weight=(first 120 stage2 30 stage3 10 legendary 6 mythical 2)
+typeset -A _pool_size=(first 0 stage2 0 stage3 0 legendary 0 mythical 0)
+_first=() _stage2=() _stage3=() _legendary=() _mythical=()
+for _rn in $candidates; do
+    _rk="${_rarity[$_rn]:-first}"
+    [[ -n "${_weight[$_rk]:-}" ]] || _rk=first
+    case "$_rk" in
+        first) _first+=("$_rn") ;; stage2) _stage2+=("$_rn") ;; stage3) _stage3+=("$_rn") ;;
+        legendary) _legendary+=("$_rn") ;; mythical) _mythical+=("$_rn") ;;
+    esac
+done
+_pool_size=(first ${#_first} stage2 ${#_stage2} stage3 ${#_stage3} legendary ${#_legendary} mythical ${#_mythical})
+_total=0
+for _rk in first stage2 stage3 legendary mythical; do (( _total += _weight[$_rk] * _pool_size[$_rk] )); done
+_draw=$(( ((RANDOM << 15) | RANDOM) % _total ))
+for _rk in first stage2 stage3 legendary mythical; do
+    if (( _draw < _weight[$_rk] * _pool_size[$_rk] )); then
+        case "$_rk" in
+            first) base_name="${_first[_draw / _weight[$_rk] + 1]}" ;;
+            stage2) base_name="${_stage2[_draw / _weight[$_rk] + 1]}" ;;
+            stage3) base_name="${_stage3[_draw / _weight[$_rk] + 1]}" ;;
+            legendary) base_name="${_legendary[_draw / _weight[$_rk] + 1]}" ;;
+            mythical) base_name="${_mythical[_draw / _weight[$_rk] + 1]}" ;;
+        esac
+        break
+    fi
+    (( _draw -= _weight[$_rk] * _pool_size[$_rk] ))
+done
+unset _rarity _weight _pool_size _first _stage2 _stage3 _legendary _mythical _total _draw _rn _rk
 sprite="$("$COLORSCRIPTS" --no-title -n "$base_name" 2>/dev/null)"
 
-# === SHINY ROLL (1/4096 or 1/10 if THAT generation complete) ===
+# === SHINY ROLL (1/4096, or 1/50 once you've caught every Pokemon in ITS generation) ===
 
 pokemon_gen=""
 
 for GEN_FILE in "$GEN_DIR"/gen*_list.txt; do
-    if grep -qx "$base_name" "$GEN_FILE"; then
+    if (( ${${(f)"$(<"$GEN_FILE")"}[(Ie)$base_name]} )); then     # zsh searches the list itself: no grep to start
         pokemon_gen="$GEN_FILE"
         break
     fi
@@ -332,7 +375,7 @@ if [[ -n "$pokemon_gen" ]]; then
 fi
 
 if $gen_complete; then
-    (( RANDOM % 10 == 0 )) && shiny=true || shiny=false
+    (( RANDOM % 50 == 0 )) && shiny=true || shiny=false
 else
     (( RANDOM % 4096 == 0 )) && shiny=true || shiny=false
 fi
@@ -341,6 +384,46 @@ fi
 if [ "$shiny" = true ]; then
     sprite="$("$COLORSCRIPTS" --no-title -n "$base_name" -s 2>/dev/null)"
 fi
+
+# === 256 COLOURS FOR macOS TERMINAL ===
+# Sprites use 24-bit colour, which macOS Terminal before macOS 26 can't show:
+# there each colour becomes the nearest of the 256 colours (as tools like bat do).
+if [[ "$TERM_PROGRAM" == Apple_Terminal && "${(L)COLORTERM}" != (truecolor|24bit) ]]; then
+    () {
+        local line out rest all="" n
+        local -i r g b ri gi bi grey dc dg
+        local -a cube=(0 95 135 175 215 255)
+        for line in "${(@f)sprite}"; do
+            out="" rest="$line"
+            while [[ "$rest" =~ '([34])8;2;([0-9]+);([0-9]+);([0-9]+)([;m])' ]]; do
+                r=$match[2] g=$match[3] b=$match[4]
+                (( ri = r < 48 ? 0 : r < 115 ? 1 : (r - 35) / 40 ))
+                (( gi = g < 48 ? 0 : g < 115 ? 1 : (g - 35) / 40 ))
+                (( bi = b < 48 ? 0 : b < 115 ? 1 : (b - 35) / 40 ))
+                (( grey = ((r + g + b) / 3 - 8) / 10, grey = grey < 0 ? 0 : grey > 23 ? 23 : grey ))
+                (( dc = (r - cube[ri+1]) ** 2 + (g - cube[gi+1]) ** 2 + (b - cube[bi+1]) ** 2 ))
+                (( dg = (r - 8 - 10 * grey) ** 2 + (g - 8 - 10 * grey) ** 2 + (b - 8 - 10 * grey) ** 2 ))
+                (( n = dg < dc ? 232 + grey : 16 + 36 * ri + 6 * gi + bi ))
+                out+="${rest[1,MBEGIN-1]}${match[1]}8;5;${n}${match[5]}"
+                rest="${rest[MEND+1,-1]}"
+            done
+            all+="$out$rest"$'\n'
+        done
+        sprite="${all%$'\n'}"
+    }
+fi
+
+# === SOLID SPRITES IN macOS TERMINAL ===
+# macOS Terminal draws "▀" short of the top of the line, so every row of the
+# sprite gets a stripe of the colour below it. A lower block in reverse video is
+# the same two pixels (the top colour fills the cell, the bottom one is the glyph)
+# and reaches the bottom of the line, so it leaves no stripes. "▅" rather than
+# "▄": in its fonts (SF Mono, Menlo) "▄" tops out below the middle of the line,
+# making the two pixels 57/43, while "▅" makes them about even (46/52).
+if [[ "$TERM_PROGRAM" == Apple_Terminal ]]; then
+    () { local swap=$'\e[7m▅\e[27m'; sprite="${${sprite//▄/▅}//▀/$swap}"; }
+fi
+
 
 # === FORMAT NAME FOR POKEDEX STORAGE ===
 if [ "$shiny" = true ]; then
@@ -436,11 +519,12 @@ else
 fi
 
 # Runs alongside the display; waited for before poketerm exits.
-catch_time="$(date +%Y-%m-%dT%H:%M:%S%z | sed -E 's/([0-9]{2})([0-9]{2})$/\1:\2/')"
+strftime -s catch_time '%Y-%m-%dT%H:%M:%S%z' "$EPOCHSECONDS"     # zsh's own clock: no date or sed to start
+catch_time="${catch_time[1,-3]}:${catch_time[-2,-1]}"             # +0000 -> +00:00
 PYTHONPATH="$POKETERM_PATH" "$POKETERM_PYTHON" -s - "$xp_to_add" "$base_name" "$shiny" "$catch_time" <<'PY' >/dev/null 2>&1 &
 from trainer import add_xp, update_streak
 from achievements import check_pokedex_achievements, update_daily_catch
-import sys
+import os, sys
 
 # Remember this Pokemon: when it was caught, its nature, its catch number.
 # Never allowed to get in the way of XP.
@@ -456,6 +540,25 @@ add_xp(int(sys.argv[1]))
 update_streak()
 update_daily_catch()
 check_pokedex_achievements()
+
+# Daily challenges: claim any this catch finished. Claiming may check the real
+# time online, so it runs detached (poketerm never waits for it) - and only when
+# a challenge looks finished, so most catches start nothing extra.
+try:
+    import daily
+    if daily.ready():
+        import subprocess
+        subprocess.Popen([sys.executable, "-s", str(collection.APP_DIR / "daily.py"), "claim"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, env=dict(os.environ, PYTHONPATH=str(collection.APP_DIR)))
+except Exception:
+    pass
+
+# Keep the Pokemon log small: compacted once it's big (rare - see collection.py).
+try:
+    collection.maybe_compact()
+except Exception:
+    pass
 PY
 XP_PID=$!
 
@@ -522,6 +625,10 @@ XP_PID=$!
         (( ${#plain} > sprite_width )) && sprite_width=${#plain}
     done
 
+    if [[ -n "${NO_COLOR:-}" ]]; then                     # https://no-color.org: no colours in our text
+        info_lines=("${(@)info_lines//$'\e'\[[0-9;]#m/}")
+        sprite_lines[-1]="${sprite_lines[-1]//$'\e'\[[0-9;]#m/}"     # the name (the sprite keeps its colours)
+    fi
     rows=$(( ${#sprite_lines} > ${#info_lines} ? ${#sprite_lines} : ${#info_lines} ))
     for (( i = 1; i <= rows; i++ )); do
         line="${sprite_lines[i]:-}"
@@ -529,6 +636,47 @@ XP_PID=$!
         pad=$(( sprite_width - ${#plain} + gap ))
         printf '%s\e[0m%*s%s\e[0m\n' "$line" "$pad" "" "${info_lines[i]:-}"
     done
+
+    # A shiny sparkles as it appears, like in the games: stars burst around it a
+    # few times (about half a second), then it's left exactly as it was drawn. Only
+    # in a terminal (not when the output is saved), when it's on in Settings, and
+    # when all of it is on screen.
+    local -i term_rows=${LINES:-0}
+    (( term_rows )) || term_rows=$(stty size </dev/tty 2>/dev/null | cut -d' ' -f1)
+    if [[ "$shiny" == true && "$SET_SHINY_SPARKLE" != off && -t 1 ]] && (( term_rows > rows )); then
+        local -a spots
+        local -i r lead len frame up col k
+        for (( r = 1; r <= ${#sprite_lines} - 2; r++ )); do
+            plain="${sprite_lines[r]//${~ansi_re}/}"
+            [[ -z "${plain//[[:space:]]/}" ]] && continue
+            lead=$(( ${#plain} - ${#${plain##[[:space:]]#}} ))
+            len=${#${plain%%[[:space:]]#}}
+            (( lead >= 2 )) && spots+=("$r:$(( lead - 1 ))")          # just left of the Pokemon
+            spots+=("$r:$(( len + 2 ))")                               # just right of it
+        done
+        if (( ${#spots} )); then
+            local star_on=$'\e[1;33m' star_off=$'\e[0m' glyph
+            [[ -n "${NO_COLOR:-}" ]] && star_on="" star_off=""
+            zmodload -F zsh/zselect b:zselect 2>/dev/null
+            local -a lit
+            local spot
+            for (( frame = 1; frame <= 4; frame++ )); do
+                lit=()
+                for (( k = 1; k <= 6; k++ )); do lit+=("${spots[RANDOM % ${#spots} + 1]}"); done
+                for (( k = 1; k <= ${#lit}; k++ )); do
+                    spot="${lit[k]}"
+                    up=$(( rows - ${spot%%:*} + 1 )); col=${spot##*:}
+                    (( (frame + k) % 2 )) && glyph="✦" || glyph="✧"
+                    printf '\e7\e[%dA\e[%dG%s%s%s\e8' "$up" "$col" "$star_on" "$glyph" "$star_off"
+                done
+                zselect -t 14 2>/dev/null || sleep 0.14
+                for spot in "${lit[@]}"; do
+                    up=$(( rows - ${spot%%:*} + 1 )); col=${spot##*:}
+                    printf '\e7\e[%dA\e[%dG \e8' "$up" "$col"
+                done
+            done
+        fi
+    fi
 }
 
 # === UPDATE NOTICE ===
@@ -546,9 +694,9 @@ XP_PID=$!
         print -P "%F{yellow}✦ Poketerm $latest is available (you have $(<"$VERSION_DIRECTORY" 2>/dev/null)). Run: poketerm --update%f"
     fi
 
-    if (( $(date +%s) - checked_at > 86400 )); then
+    if (( EPOCHSECONDS - checked_at > 86400 )); then
         # Mark the check as started so parallel terminals don't all hit GitHub.
-        print -r -- "$(date +%s) $latest $newer" > "$check_file" 2>/dev/null
+        print -r -- "$EPOCHSECONDS $latest $newer" > "$check_file" 2>/dev/null
         ( POKETERM_APP_DIR="$POKETERM_PATH" bash "$POKETERM_PATH/update.sh" --check --quiet </dev/null >/dev/null 2>&1 & )
     fi
 }

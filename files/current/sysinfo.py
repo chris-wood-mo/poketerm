@@ -319,6 +319,15 @@ def main():
         if value:
             # Byte-for-byte what neofetch's prin() printed.
             out.append("%s%s%s%s%s:%s %s%s " % (sub, BOLD, label, RESET, RESET, RESET, value, RESET))
+    # Colour-blind friendly colours (a setting): red and green labels (e.g.
+    # Ubuntu's, Mint's) in the same blue and orange as the rest of poketerm.
+    try:
+        import settings
+        if out and not os.environ.get("NO_COLOR") and settings.load().get("colourblind"):
+            import colours
+            out = [colours.recolour(line) for line in out]
+    except Exception:
+        pass
     sys.stdout.write("\n".join(out) + ("\n" if out else ""))
 
 
