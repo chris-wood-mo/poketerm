@@ -1,0 +1,58 @@
+# Runs poketerm's checks on every pull request into main (yours, Dependabot's
+# and other people's) and on every push to main. Free on public repositories.
+#
+# Safe for pull requests from forks: the `pull_request` event runs their code
+# with a read-only token and no secrets (never use `pull_request_target` here).
+# GitHub also asks you to approve the first run for a new contributor.
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Syntax checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install zsh
+        run: sudo apt-get update -q && sudo apt-get install -y -q zsh
+      - name: Check every script parses
+        run: |
+          bash -n install.sh
+          bash -n files/current/update.sh
+          zsh -n files/current/poketerm
+          for f in files/current/*.py files/tests/*.py; do
+            python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$f"
+          done
+
+  tests:
+    name: Test suite (${{ matrix.os }})
+    needs: checks
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install zsh (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q zsh
+      - name: Run the test suite
+        # The suite installs poketerm into throwaway homes of its own (never ~/.local),
+        # so it's safe here; its waits stretch by themselves on a busy machine.
+        run: bash files/tests/test.sh -v
