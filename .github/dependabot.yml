@@ -1,6 +1,7 @@
 # Dependabot: free on GitHub. Opens a pull request when something poketerm
 # depends on has a new version; the Tests workflow then runs on that pull
-# request, so you only merge updates that pass.
+# request, so you only merge updates that pass. (No custom labels: Dependabot
+# creates and adds its own, "dependencies" and the ecosystem's.)
 version: 2
 updates:
   # The Python packages poketerm installs into its own Python (files/runtime-requirements.txt:
@@ -12,8 +13,6 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps"
-    labels:
-      - "dependencies"
 
   # The GitHub Actions the workflows use (actions/checkout and so on)
   - package-ecosystem: "github-actions"
@@ -22,5 +21,3 @@ updates:
       interval: "monthly"
     commit-message:
       prefix: "ci"
-    labels:
-      - "dependencies"
